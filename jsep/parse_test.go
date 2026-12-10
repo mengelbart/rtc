@@ -13,14 +13,15 @@ const fixtures = "../testdata/sdp"
 
 // invalidFixtures maps each file in testdata/sdp/invalid to the errors DefaultRules must report.
 var invalidFixtures = map[string][]error{
-	"bundle-incomplete.sdp": {ErrNotBundled},
-	"no-bundle.sdp":         {ErrNoBundle},
-	"no-fingerprint.sdp":    {ErrNoFingerprint},
-	"no-rtcp-mux.sdp":       {ErrNoRTCPMux},
-	"passive-setup.sdp":     {ErrSetupRole},
-	"plan-b.sdp":            {ErrPlanB},
-	"rtp-avp.sdp":           {ErrUnsupportedProtocol},
-	"ssrc-simulcast.sdp":    {ErrSSRCSimulcast},
+	"bundle-incomplete.sdp":          {ErrNotBundled},
+	"no-bundle.sdp":                  {ErrNoBundle},
+	"no-fingerprint.sdp":             {ErrNoFingerprint},
+	"no-rtcp-mux.sdp":                {ErrNoRTCPMux},
+	"passive-setup.sdp":              {ErrSetupRole},
+	"pion-4-lite-passive-answer.sdp": {ErrSetupRole},
+	"plan-b.sdp":                     {ErrPlanB},
+	"rtp-avp.sdp":                    {ErrUnsupportedProtocol},
+	"ssrc-simulcast.sdp":             {ErrSSRCSimulcast},
 }
 
 func readFixture(t *testing.T, path string) string {
@@ -74,7 +75,8 @@ func TestValidFixtures(t *testing.T) {
 							t.Errorf("mid %s: payload type %d without rtpmap", m.Mid, c.PayloadType)
 						}
 					}
-					if _, ok := m.HeaderExtensionID(ExtMid); !ok {
+					// Sections that signal their SSRCs (pion) may omit the mid extension.
+					if _, ok := m.HeaderExtensionID(ExtMid); !ok && len(m.SSRCs) == 0 {
 						t.Errorf("mid %s: no mid header extension", m.Mid)
 					}
 				}
