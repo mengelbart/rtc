@@ -1,7 +1,6 @@
-package sdpmodel
+package jsep
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,9 +9,9 @@ import (
 	"testing"
 )
 
-const fixtures = "../../testdata/sdp"
+const fixtures = "../testdata/sdp"
 
-// invalidFixtures maps each file in testdata/sdp/invalid to the errors Validate must report.
+// invalidFixtures maps each file in testdata/sdp/invalid to the errors DefaultRules must report.
 var invalidFixtures = map[string][]error{
 	"bundle-incomplete.sdp": {ErrNotBundled},
 	"no-bundle.sdp":         {ErrNoBundle},
@@ -24,13 +23,13 @@ var invalidFixtures = map[string][]error{
 	"ssrc-simulcast.sdp":    {ErrSSRCSimulcast},
 }
 
-func readFixture(t *testing.T, path string) []byte {
+func readFixture(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return raw
+	return string(raw)
 }
 
 func glob(t *testing.T, pattern string) []string {
@@ -50,20 +49,20 @@ func TestValidFixtures(t *testing.T) {
 		raw := readFixture(t, path)
 		for _, variant := range []struct {
 			name string
-			raw  []byte
+			raw  string
 		}{
 			{"crlf", raw},
-			{"lf", bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))},
+			{"lf", strings.ReplaceAll(raw, "\r\n", "\n")},
 		} {
 			t.Run(filepath.Base(path)+"/"+variant.name, func(t *testing.T) {
 				d, err := Parse(variant.raw)
 				if err != nil {
 					t.Fatalf("Parse: %v", err)
 				}
-				if err := d.Validate(); err != nil {
-					t.Fatalf("Validate: %v", err)
+				if err := DefaultRules.Check(d); err != nil {
+					t.Fatalf("Check: %v", err)
 				}
-				for _, m := range d.Media {
+				for _, m := range d.Sections {
 					if m.Kind == KindApplication {
 						continue
 					}
@@ -75,7 +74,7 @@ func TestValidFixtures(t *testing.T) {
 							t.Errorf("mid %s: payload type %d without rtpmap", m.Mid, c.PayloadType)
 						}
 					}
-					if _, ok := m.HeaderExtensionID(extMid); !ok {
+					if _, ok := m.HeaderExtensionID(ExtMid); !ok {
 						t.Errorf("mid %s: no mid header extension", m.Mid)
 					}
 				}
@@ -96,9 +95,9 @@ func TestInvalidFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
-			err = d.Validate()
+			err = DefaultRules.Check(d)
 			if err == nil {
-				t.Fatal("Validate succeeded")
+				t.Fatal("Check succeeded")
 			}
 			for _, w := range want {
 				if !errors.Is(err, w) {
@@ -109,13 +108,6 @@ func TestInvalidFixtures(t *testing.T) {
 	}
 }
 
-const (
-	extMid  = "urn:ietf:params:rtp-hdrext:sdes:mid"
-	extRID  = "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"
-	extRRID = "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id"
-	extTWCC = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
-)
-
 func parseFixture(t *testing.T, name string) *Description {
 	t.Helper()
 	d, err := Parse(readFixture(t, filepath.Join(fixtures, name)))
@@ -125,9 +117,9 @@ func parseFixture(t *testing.T, name string) *Description {
 	return d
 }
 
-func mediaByMid(t *testing.T, d *Description, mid string) *Media {
+func sectionByMid(t *testing.T, d *Description, mid string) *Section {
 	t.Helper()
-	m, ok := d.MediaByMid(mid)
+	m, ok := d.Section(mid)
 	if !ok {
 		t.Fatalf("no m-section with mid %q", mid)
 	}
@@ -143,7 +135,7 @@ func TestChromeAudioVideo(t *testing.T) {
 		t.Error("ExtmapAllowMixed not set")
 	}
 
-	audio := mediaByMid(t, d, "0")
+	audio := sectionByMid(t, d, "0")
 	if audio.Kind != KindAudio || audio.Direction != DirectionSendRecv || !audio.RTCPMux {
 		t.Errorf("audio = %s %s mux=%v", audio.Kind, audio.Direction, audio.RTCPMux)
 	}
@@ -164,11 +156,11 @@ func TestChromeAudioVideo(t *testing.T) {
 	if !ok || !reflect.DeepEqual(opus, want) {
 		t.Errorf("opus = %+v, want %+v", opus, want)
 	}
-	if id, _ := audio.HeaderExtensionID(extTWCC); id != 3 {
+	if id, _ := audio.HeaderExtensionID(ExtTransportCC); id != 3 {
 		t.Errorf("transport-cc id = %d, want 3", id)
 	}
 
-	video := mediaByMid(t, d, "1")
+	video := sectionByMid(t, d, "1")
 	if video.Kind != KindVideo || !video.RTCPRsize {
 		t.Errorf("video = %s rsize=%v", video.Kind, video.RTCPRsize)
 	}
@@ -195,7 +187,7 @@ func TestChromeAudioVideo(t *testing.T) {
 
 func TestChromeSimulcast(t *testing.T) {
 	d := parseFixture(t, "chrome-131-simulcast.sdp")
-	video := mediaByMid(t, d, "1")
+	video := sectionByMid(t, d, "1")
 	if video.Direction != DirectionSendOnly {
 		t.Errorf("Direction = %s", video.Direction)
 	}
@@ -210,7 +202,7 @@ func TestChromeSimulcast(t *testing.T) {
 	if len(video.SSRCs) != 0 {
 		t.Errorf("SSRCs = %v, want none", video.SSRCs)
 	}
-	for uri, want := range map[string]int{extMid: 4, extRID: 10, extRRID: 11} {
+	for uri, want := range map[string]int{ExtMid: 4, ExtRID: 10, ExtRepairedRID: 11} {
 		if id, _ := video.HeaderExtensionID(uri); id != want {
 			t.Errorf("%s id = %d, want %d", uri, id, want)
 		}
@@ -219,7 +211,7 @@ func TestChromeSimulcast(t *testing.T) {
 
 func TestFirefoxSessionLevelTransport(t *testing.T) {
 	d := parseFixture(t, "firefox-133-audio-video.sdp")
-	for _, m := range d.Media {
+	for _, m := range d.Sections {
 		if len(m.Fingerprints) != 1 || m.Fingerprints[0].Value[:2] != "56" {
 			t.Errorf("mid %s: Fingerprints = %v", m.Mid, m.Fingerprints)
 		}
@@ -227,7 +219,7 @@ func TestFirefoxSessionLevelTransport(t *testing.T) {
 			t.Errorf("mid %s: ICE options = %v", m.Mid, m.ICE.Options)
 		}
 	}
-	video := mediaByMid(t, d, "1")
+	video := sectionByMid(t, d, "1")
 	want := HeaderExtension{ID: 6, URI: "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay", Direction: DirectionRecvOnly}
 	if !reflect.DeepEqual(video.HeaderExtensions[3], want) {
 		t.Errorf("extmap = %+v, want %+v", video.HeaderExtensions[3], want)
@@ -236,14 +228,14 @@ func TestFirefoxSessionLevelTransport(t *testing.T) {
 
 func TestDataChannel(t *testing.T) {
 	d := parseFixture(t, "chrome-131-audio-video-datachannel.sdp")
-	app := mediaByMid(t, d, "2")
+	app := sectionByMid(t, d, "2")
 	if app.Kind != KindApplication || app.Protocol != "UDP/DTLS/SCTP" || app.SCTPPort != 5000 || app.MaxMessageSize != 262144 {
 		t.Errorf("application = %+v", app)
 	}
 }
 
 func TestParseMalformed(t *testing.T) {
-	base := string(readFixture(t, filepath.Join(fixtures, "chrome-131-audio-video.sdp")))
+	base := readFixture(t, filepath.Join(fixtures, "chrome-131-audio-video.sdp"))
 	for _, tc := range []struct {
 		name, old, new string
 	}{
@@ -261,15 +253,15 @@ func TestParseMalformed(t *testing.T) {
 			if raw == base {
 				t.Fatalf("replacement %q not found", tc.old)
 			}
-			if _, err := Parse([]byte(raw)); !errors.Is(err, ErrMalformed) {
+			if _, err := Parse(raw); !errors.Is(err, ErrMalformed) {
 				t.Fatalf("Parse error = %v, want ErrMalformed", err)
 			}
 		})
 	}
 }
 
-func TestValidateRules(t *testing.T) {
-	base := string(readFixture(t, filepath.Join(fixtures, "chrome-131-simulcast.sdp")))
+func TestDefaultRules(t *testing.T) {
+	base := readFixture(t, filepath.Join(fixtures, "chrome-131-simulcast.sdp"))
 	for _, tc := range []struct {
 		name, old, new string
 		want           error
@@ -285,21 +277,21 @@ func TestValidateRules(t *testing.T) {
 			if raw == base {
 				t.Fatalf("replacement %q not found", tc.old)
 			}
-			d, err := Parse([]byte(raw))
+			d, err := Parse(raw)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := d.Validate(); !errors.Is(err, tc.want) {
-				t.Fatalf("Validate error = %v, want %v", err, tc.want)
+			if err := DefaultRules.Check(d); !errors.Is(err, tc.want) {
+				t.Fatalf("Check error = %v, want %v", err, tc.want)
 			}
 		})
 	}
 }
 
-func TestMediaErrorUnwrap(t *testing.T) {
+func TestSectionErrorUnwrap(t *testing.T) {
 	d := parseFixture(t, "invalid/no-rtcp-mux.sdp")
-	var me *MediaError
-	if err := d.Validate(); !errors.As(err, &me) || me.Mid != "0" {
-		t.Fatalf("Validate error = %v, want *MediaError for mid 0", err)
+	var se *SectionError
+	if err := DefaultRules.Check(d); !errors.As(err, &se) || se.Mid != "0" {
+		t.Fatalf("Check error = %v, want *SectionError for mid 0", err)
 	}
 }

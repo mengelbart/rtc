@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -115,7 +115,13 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 	}
 	sub.t.OnRTCP(c.onSubRTCP)
 	c.sub = sub
-	subOffer := buildSubscribeOffer(c.tracks, sub.t.LocalParameters())
+	c.subOffer = subscribeOffer(c.tracks, sub.t.LocalParameters())
+	subOffer, err := jsep.Offer(c.subOffer)
+	if err != nil {
+		pub.close()
+		sub.close()
+		return err
+	}
 
 	h.mu.Lock()
 	old := h.clients[p.ID()]
@@ -136,14 +142,14 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 
 // track is one published media stream echoed back to its publisher.
 type track struct {
-	kind sdpmodel.Kind
+	kind jsep.Kind
 	mid  string
 	// pubPT is the payload type the publisher sends.
 	pubPT uint8
 	// outPT, outSSRC and the codec describe the stream on the subscriber transport.
 	outPT   uint8
 	outSSRC uint32
-	codec   outCodec
+	codec   jsep.Codec
 	// forwardRID is the lowest simulcast rid, the one browsers send without bandwidth feedback. Empty for a single stream.
 	forwardRID string
 
@@ -173,6 +179,8 @@ type client struct {
 	midExtID, ridExtID, repairedExtID int
 
 	pub, sub *connection
+	// subOffer is the description the subscriber offer was written from.
+	subOffer jsep.Local
 	// rtpLog rate-limits the per-SSRC RTP log, only used by onPubRTP.
 	rtpLog map[uint32]*rtpLogState
 
@@ -186,7 +194,7 @@ type client struct {
 func newClient(h *spikeHandler, log *slog.Logger, o *offer) *client {
 	c := &client{h: h, log: log, rtpLog: map[uint32]*rtpLogState{}, streams: map[uint32]stream{}, unknown: map[uint32]bool{}}
 	for _, m := range o.Media {
-		if !m.accepted() || m.Direction == sdpmodel.DirectionRecvOnly || m.Direction == sdpmodel.DirectionInactive {
+		if !m.accepted() || m.Direction == jsep.DirectionRecvOnly || m.Direction == jsep.DirectionInactive {
 			continue
 		}
 		if c.midExtID == 0 {
@@ -256,7 +264,7 @@ func (c *client) addCandidate(target, candidate string) error {
 
 func (c *client) handleSubscribeAnswer(raw string) error {
 	c.log.Debug("subscribe answer\n" + raw)
-	remote, err := parseSubscribeAnswer(raw, c.tracks)
+	remote, err := parseSubscribeAnswer(raw, c.subOffer)
 	if err != nil {
 		return err
 	}
@@ -282,7 +290,7 @@ func (c *client) requestInitialKeyframes() {
 		return
 	}
 	for _, t := range c.tracks {
-		if t.kind == sdpmodel.KindVideo {
+		if t.kind == jsep.KindVideo {
 			c.requestKeyframe(t)
 		}
 	}

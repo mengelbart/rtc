@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/webrtc-go/internal/demux"
-	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
 	"github.com/pion/dtls/v4/pkg/crypto/selfsign"
@@ -89,7 +89,7 @@ func connectBrowser(t *testing.T, conn net.Conn, cert tls.Certificate) *browserC
 // subscribeAnswer answers the server's subscribe offer like a browser would.
 func subscribeAnswer(t *testing.T, offerSDP string, c *testClient, fp string) string {
 	t.Helper()
-	d, err := sdpmodel.Parse([]byte(offerSDP))
+	d, err := jsep.Parse(offerSDP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func subscribeAnswer(t *testing.T, offerSDP string, c *testClient, fp string) st
 	line("s=-")
 	line("t=0 0")
 	line("a=group:BUNDLE %s", strings.Join(d.Bundle[0], " "))
-	for _, m := range d.Media {
+	for _, m := range d.Sections {
 		pt := m.Codecs[0].PayloadType
 		line("m=%s 9 UDP/TLS/RTP/SAVPF %d", m.Kind, pt)
 		line("c=IN IP4 0.0.0.0")
@@ -115,7 +115,11 @@ func subscribeAnswer(t *testing.T, offerSDP string, c *testClient, fp string) st
 		line("a=setup:active")
 		line("a=recvonly")
 		line("a=rtcp-mux")
-		line("a=rtpmap:%d %s/%d", pt, m.Codecs[0].Name, m.Codecs[0].ClockRate)
+		if c := m.Codecs[0]; c.Channels > 0 {
+			line("a=rtpmap:%d %s/%d/%d", pt, c.Name, c.ClockRate, c.Channels)
+		} else {
+			line("a=rtpmap:%d %s/%d", pt, c.Name, c.ClockRate)
+		}
 	}
 	return b.String()
 }
@@ -146,12 +150,12 @@ func TestSpikeEcho(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no subscribe offer")
 	}
-	so, err := sdpmodel.Parse([]byte(subOffer))
+	so, err := jsep.Parse(subOffer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	video, ok := so.MediaByMid("1")
-	if !ok || video.Kind != sdpmodel.KindVideo || len(video.SSRCs) == 0 {
+	video, ok := so.Section("1")
+	if !ok || video.Kind != jsep.KindVideo || len(video.SSRCs) == 0 {
 		t.Fatalf("subscribe offer video section %+v", video)
 	}
 	outSSRC := video.SSRCs[0].SSRC

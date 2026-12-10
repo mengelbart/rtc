@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/mengelbart/webrtc-go/transport"
 )
 
@@ -97,7 +97,7 @@ func TestParseOffer(t *testing.T) {
 	if video.Codec == nil || video.Codec.PayloadType != 96 || video.Codec.Name != "VP8" {
 		t.Errorf("video codec %+v", video.Codec)
 	}
-	if audio.MidExtID != 4 || audio.Direction != sdpmodel.DirectionSendOnly || video.Mid != "1" {
+	if audio.MidExtID != 4 || audio.Direction != jsep.DirectionSendOnly || video.Mid != "1" {
 		t.Errorf("media %+v %+v", audio, video)
 	}
 }
@@ -123,9 +123,10 @@ func TestBuildAnswerRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dc := *o.Media[1].Media
-	dc.Mid, dc.Kind, dc.Protocol = "2", sdpmodel.KindApplication, "UDP/DTLS/SCTP"
-	o.Media = append(o.Media, &offerMedia{Media: &dc})
+	dc := *o.Media[1].Section
+	dc.Mid, dc.Kind, dc.Protocol, dc.Codecs = "2", jsep.KindApplication, jsep.ProtocolSCTP, nil
+	o.desc.Sections = append(o.desc.Sections, &dc)
+	o.Media = append(o.Media, &offerMedia{Section: &dc})
 	answer, err := buildAnswer(o, testParams)
 	if err != nil {
 		t.Fatal(err)
@@ -175,30 +176,30 @@ func TestFixtureAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := sdpmodel.Parse([]byte(answer))
+			d, err := jsep.Parse(answer)
 			if err != nil {
 				t.Fatalf("answer does not parse: %v\n%s", err, answer)
 			}
-			if len(d.Media) != len(o.Media) {
-				t.Fatalf("answer has %d sections, offer %d", len(d.Media), len(o.Media))
+			if len(d.Sections) != len(o.Media) {
+				t.Fatalf("answer has %d sections, offer %d", len(d.Sections), len(o.Media))
 			}
 			if len(d.Bundle) != 1 {
 				t.Fatalf("bundle %v", d.Bundle)
 			}
 			active := 0
-			for i, m := range d.Media {
+			for i, m := range d.Sections {
 				om := o.Media[i]
 				if m.Mid != om.Mid {
 					t.Errorf("section %d mid %q, offer %q", i, m.Mid, om.Mid)
 				}
 				if !om.accepted() {
-					if !m.Rejected() {
+					if !m.Rejected {
 						t.Errorf("mid %q should be rejected", m.Mid)
 					}
 					continue
 				}
 				active++
-				if m.Setup != sdpmodel.SetupPassive || !m.RTCPMux || m.ICE.Ufrag != "locU" {
+				if m.Setup != jsep.SetupPassive || !m.RTCPMux || m.ICE.Ufrag != "locU" {
 					t.Errorf("mid %q transport %+v", m.Mid, m)
 				}
 				if len(m.Codecs) != 1 || m.Codecs[0].PayloadType != om.Codec.PayloadType || m.Codecs[0].Name != om.Codec.Name {
@@ -207,14 +208,14 @@ func TestFixtureAnswers(t *testing.T) {
 				if want := answerDirection(om.Direction); m.Direction != want {
 					t.Errorf("mid %q direction %s, want %s", m.Mid, m.Direction, want)
 				}
-				if id, ok := m.HeaderExtensionID(midExtURI); ok != (om.MidExtID != 0) || id != om.MidExtID {
+				if id, ok := m.HeaderExtensionID(jsep.ExtMid); ok != (om.MidExtID != 0) || id != om.MidExtID {
 					t.Errorf("mid %q mid extension %d", m.Mid, id)
 				}
 				if (om.Simulcast != nil) != (m.Simulcast != nil) {
 					t.Errorf("mid %q simulcast offered %v, answered %v", m.Mid, om.Simulcast, m.Simulcast)
 				}
 				if m.Simulcast != nil {
-					if _, ok := m.HeaderExtensionID(ridExtURI); !ok {
+					if _, ok := m.HeaderExtensionID(jsep.ExtRID); !ok {
 						t.Errorf("mid %q simulcast without rid extension", m.Mid)
 					}
 					if len(m.Simulcast.Recv) != len(om.Simulcast.Send) || len(m.Simulcast.Send) != 0 {
@@ -238,17 +239,20 @@ func TestSubscribeOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newClient(nil, nil, o)
-	offerSDP := buildSubscribeOffer(c.tracks, testParams)
-	d, err := sdpmodel.Parse([]byte(offerSDP))
+	offerSDP, err := jsep.Offer(subscribeOffer(c.tracks, testParams))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := jsep.Parse(offerSDP)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, offerSDP)
 	}
-	if len(d.Media) != 2 || len(d.Bundle) != 1 || len(d.Bundle[0]) != 2 {
-		t.Fatalf("media %d bundle %v", len(d.Media), d.Bundle)
+	if len(d.Sections) != 2 || len(d.Bundle) != 1 || len(d.Bundle[0]) != 2 {
+		t.Fatalf("media %d bundle %v", len(d.Sections), d.Bundle)
 	}
-	for i, m := range d.Media {
+	for i, m := range d.Sections {
 		tr := c.tracks[i]
-		if m.Mid != tr.mid || m.Direction != sdpmodel.DirectionSendOnly || m.Setup != sdpmodel.SetupActPass || !m.RTCPMux {
+		if m.Mid != tr.mid || m.Direction != jsep.DirectionSendOnly || m.Setup != jsep.SetupActPass || !m.RTCPMux {
 			t.Errorf("section %d: %+v", i, m)
 		}
 		if len(m.Codecs) != 1 || m.Codecs[0].PayloadType != tr.outPT {
@@ -265,17 +269,17 @@ func TestSubscribeOffer(t *testing.T) {
 
 func TestParseSubscribeAnswer(t *testing.T) {
 	o, _ := parseOffer(chromeLikeOffer)
-	tracks := newClient(nil, nil, o).tracks
+	offer := subscribeOffer(newClient(nil, nil, o).tracks, testParams)
 	answer := func(setup string) string {
 		return "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n" +
 			"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n" +
 			"m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\n"
 	}
-	remote, err := parseSubscribeAnswer(answer("active"), tracks)
+	remote, err := parseSubscribeAnswer(answer("active"), offer)
 	if err != nil || remote.ICEUfrag != "u" || len(remote.Fingerprints) != 1 || remote.Fingerprints[0] != (transport.Fingerprint{Algorithm: "sha-256", Value: "AA:BB"}) {
 		t.Fatalf("got %+v %v", remote, err)
 	}
-	if _, err := parseSubscribeAnswer(answer("passive"), tracks); err == nil {
+	if _, err := parseSubscribeAnswer(answer("passive"), offer); err == nil {
 		t.Error("expected error for passive answer")
 	}
 }

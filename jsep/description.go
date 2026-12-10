@@ -1,6 +1,13 @@
-// Package sdpmodel parses SDP into the subset of fields the session layer uses and validates it
-// against the restricted negotiation rules in the README.
-package sdpmodel
+// Package jsep parses, checks and builds the SDP that browsers exchange in
+// JSEP offer/answer (RFC 8829).
+//
+// It is stateless: Parse turns a remote description into a Description,
+// Rules decide whether it is accepted, and Offer and Answer write SDP from a
+// Local description the application fills. Signaling, offer queues and
+// connection topology are left to the application.
+package jsep
+
+import "github.com/mengelbart/webrtc-go/transport"
 
 // Kind is the media type of an m-section.
 type Kind string
@@ -34,31 +41,53 @@ const (
 	SetupHoldConn Setup = "holdconn"
 )
 
+// Transport protocols of m-sections.
+const (
+	ProtocolRTP  = "UDP/TLS/RTP/SAVPF"
+	ProtocolSCTP = "UDP/DTLS/SCTP"
+)
+
 // Description is a parsed session description.
 type Description struct {
 	// Bundle holds the mids of each a=group:BUNDLE line, in order.
-	Bundle           [][]string `json:"bundle"`
+	Bundle [][]string `json:"bundle"`
+	// ICELite is set by a session-level a=ice-lite.
+	ICELite          bool       `json:"iceLite,omitempty"`
 	ExtmapAllowMixed bool       `json:"extmapAllowMixed,omitempty"`
-	Media            []*Media   `json:"media"`
+	Sections         []*Section `json:"sections"`
 }
 
-// Media is one m-section. Transport attributes are resolved against the session level.
-type Media struct {
-	Mid      string `json:"mid"`
-	Kind     Kind   `json:"kind"`
-	Port     int    `json:"port"`
-	Protocol string `json:"protocol"`
+// Section is one parsed m-section: its media content plus the transport
+// attributes, resolved against the session level.
+type Section struct {
+	Media
+	Port int `json:"port"`
 	// BundleOnly is set by a=bundle-only. A zero port without it rejects the section.
-	BundleOnly bool      `json:"bundleOnly,omitempty"`
-	Direction  Direction `json:"direction"`
-	RTCPMux    bool      `json:"rtcpMux"`
-	RTCPRsize  bool      `json:"rtcpRsize,omitempty"`
+	BundleOnly bool `json:"bundleOnly,omitempty"`
+	RTCPMux    bool `json:"rtcpMux"`
 
-	ICE          ICE           `json:"ice"`
-	Fingerprints []Fingerprint `json:"fingerprints"`
-	Setup        Setup         `json:"setup"`
-	Candidates   []string      `json:"candidates,omitempty"`
+	ICE          ICE                     `json:"ice"`
+	Fingerprints []transport.Fingerprint `json:"fingerprints"`
+	Setup        Setup                   `json:"setup"`
+	Candidates   []string                `json:"candidates,omitempty"`
+}
 
+// Media is the content of one m-section. Offer and Answer take one per
+// m-section in Local and add the transport attributes themselves.
+type Media struct {
+	Mid  string `json:"mid"`
+	Kind Kind   `json:"kind"`
+	// Protocol defaults to ProtocolRTP for audio and video and ProtocolSCTP
+	// for application sections when empty.
+	Protocol string `json:"protocol"`
+	// Rejected marks a section with port zero.
+	Rejected bool `json:"rejected,omitempty"`
+	// Direction is empty for application sections. Offer and Answer write
+	// sendrecv for an empty direction of audio and video.
+	Direction Direction `json:"direction,omitempty"`
+	RTCPRsize bool      `json:"rtcpRsize,omitempty"`
+
+	// MSID holds the a=msid stream and track id.
 	MSID             []string          `json:"msid,omitempty"`
 	Codecs           []Codec           `json:"codecs,omitempty"`
 	HeaderExtensions []HeaderExtension `json:"headerExtensions,omitempty"`
@@ -71,22 +100,11 @@ type Media struct {
 	MaxMessageSize int `json:"maxMessageSize,omitempty"`
 }
 
-// Rejected reports whether the section has port zero and is not bundle-only.
-func (m *Media) Rejected() bool {
-	return m.Port == 0 && !m.BundleOnly
-}
-
 // ICE holds ICE credentials and options.
 type ICE struct {
 	Ufrag   string   `json:"ufrag"`
 	Pwd     string   `json:"pwd"`
 	Options []string `json:"options,omitempty"`
-}
-
-// Fingerprint is a DTLS certificate fingerprint.
-type Fingerprint struct {
-	Algorithm string `json:"algorithm"`
-	Value     string `json:"value"`
 }
 
 // Codec is one payload type of an m-section, in m-line order.
@@ -96,7 +114,8 @@ type Codec struct {
 	ClockRate   uint32 `json:"clockRate"`
 	Channels    int    `json:"channels,omitempty"`
 	Fmtp        string `json:"fmtp,omitempty"`
-	// Feedback holds a=rtcp-fb values for this payload type and for the wildcard.
+	// Feedback holds the a=rtcp-fb values for this payload type. Parse adds the
+	// wildcard values.
 	Feedback []string `json:"feedback,omitempty"`
 }
 
@@ -109,7 +128,8 @@ type HeaderExtension struct {
 
 // RID is an a=rid line (RFC 8851).
 type RID struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// Direction is "send" or "recv".
 	Direction string `json:"direction"`
 	Params    string `json:"params,omitempty"`
 }
@@ -130,7 +150,8 @@ type SimulcastStream struct {
 type SSRC struct {
 	SSRC  uint32 `json:"ssrc"`
 	CNAME string `json:"cname,omitempty"`
-	MSID  string `json:"msid,omitempty"`
+	// MSID is the a=ssrc msid value, "<stream id> <track id>".
+	MSID string `json:"msid,omitempty"`
 }
 
 // SSRCGroup is an a=ssrc-group line.
@@ -159,12 +180,46 @@ func (m *Media) HeaderExtensionID(uri string) (int, bool) {
 	return 0, false
 }
 
-// MediaByMid returns the section with the given mid.
-func (d *Description) MediaByMid(mid string) (*Media, bool) {
-	for _, m := range d.Media {
-		if m.Mid == mid {
-			return m, true
+// Section returns the m-section with the given mid.
+func (d *Description) Section(mid string) (*Section, bool) {
+	for _, s := range d.Sections {
+		if s.Mid == mid {
+			return s, true
 		}
 	}
 	return nil, false
+}
+
+// Transport returns the ICE and DTLS parameters of the first accepted
+// m-section of the BUNDLE group, or of the first accepted m-section if there
+// is no group. It returns zero Parameters if every section is rejected.
+func (d *Description) Transport() transport.Parameters {
+	s := d.tagged()
+	if s == nil {
+		return transport.Parameters{}
+	}
+	return transport.Parameters{
+		ICEUfrag:     s.ICE.Ufrag,
+		ICEPassword:  s.ICE.Pwd,
+		ICELite:      d.ICELite,
+		Fingerprints: append([]transport.Fingerprint(nil), s.Fingerprints...),
+		Candidates:   append([]string(nil), s.Candidates...),
+	}
+}
+
+// tagged returns the section that carries the bundle transport.
+func (d *Description) tagged() *Section {
+	if len(d.Bundle) > 0 {
+		for _, mid := range d.Bundle[0] {
+			if s, ok := d.Section(mid); ok && !s.Rejected {
+				return s
+			}
+		}
+	}
+	for _, s := range d.Sections {
+		if !s.Rejected {
+			return s
+		}
+	}
+	return nil
 }

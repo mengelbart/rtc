@@ -5,22 +5,14 @@ import (
 	"fmt"
 	"math/rand/v2"
 
-	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/mengelbart/webrtc-go/transport"
 )
 
-// outCodec is the codec the server offers for a track on the subscriber transport.
-type outCodec struct {
-	pt     uint8
-	rtpmap string
-	fmtp   string
-	// pli is set when the codec offers a=rtcp-fb nack pli.
-	pli bool
-}
-
-var outCodecs = map[sdpmodel.Kind]outCodec{
-	sdpmodel.KindAudio: {pt: 111, rtpmap: "opus/48000/2", fmtp: "minptime=10;useinbandfec=1"},
-	sdpmodel.KindVideo: {pt: 96, rtpmap: "VP8/90000", pli: true},
+// outCodecs are the codecs the server offers for a track on the subscriber transport.
+var outCodecs = map[jsep.Kind]jsep.Codec{
+	jsep.KindAudio: {PayloadType: 111, Name: "opus", ClockRate: 48000, Channels: 2, Fmtp: "minptime=10;useinbandfec=1"},
+	jsep.KindVideo: {PayloadType: 96, Name: "VP8", ClockRate: 90000, Feedback: []string{jsep.FeedbackPLI}},
 }
 
 // echoStreamID is the msid stream id of all subscriber tracks.
@@ -36,7 +28,7 @@ func newTrack(m *offerMedia) *track {
 		kind:    m.Kind,
 		mid:     m.Mid,
 		pubPT:   m.Codec.PayloadType,
-		outPT:   out.pt,
+		outPT:   out.PayloadType,
 		outSSRC: rand.Uint32() | 1,
 		codec:   out,
 	}
@@ -50,70 +42,51 @@ func newTrack(m *offerMedia) *track {
 // payloads are forwarded without transcoding.
 func echoable(m *offerMedia) bool {
 	switch m.Kind {
-	case sdpmodel.KindAudio:
+	case jsep.KindAudio:
 		return m.Codec.Name == "opus"
-	case sdpmodel.KindVideo:
+	case jsep.KindVideo:
 		return m.Codec.Name == "VP8"
 	}
 	return false
 }
 
-// buildSubscribeOffer writes the server's sendonly offer with one section per track.
-func buildSubscribeOffer(tracks []*track, p transport.Parameters) string {
-	bundle := make([]string, len(tracks))
-	for i, t := range tracks {
-		bundle[i] = t.mid
-	}
-	var w sdpWriter
-	w.header(bundle)
-	for i, t := range tracks {
-		c := t.codec
+// subscribeOffer returns the server's sendonly offer with one section per track.
+func subscribeOffer(tracks []*track, p transport.Parameters) jsep.Local {
+	l := jsep.Local{Transport: p}
+	for _, t := range tracks {
 		trackID := fmt.Sprintf("%s-%s", t.kind, t.mid)
-		w.line("m=%s 9 UDP/TLS/RTP/SAVPF %d", t.kind, c.pt)
-		w.line("c=IN IP4 0.0.0.0")
-		w.line("a=mid:%s", t.mid)
-		w.transport(p, "actpass", i == 0)
-		w.line("a=sendonly")
-		w.line("a=msid:%s %s", echoStreamID, trackID)
-		w.line("a=rtpmap:%d %s", c.pt, c.rtpmap)
-		if c.fmtp != "" {
-			w.line("a=fmtp:%d %s", c.pt, c.fmtp)
-		}
-		if c.pli {
-			w.line("a=rtcp-fb:%d nack pli", c.pt)
-		}
-		w.line("a=ssrc:%d cname:webrtc-go", t.outSSRC)
-		w.line("a=ssrc:%d msid:%s %s", t.outSSRC, echoStreamID, trackID)
+		msid := echoStreamID + " " + trackID
+		l.Media = append(l.Media, jsep.Media{
+			Mid:       t.mid,
+			Kind:      t.kind,
+			Direction: jsep.DirectionSendOnly,
+			MSID:      []string{echoStreamID, trackID},
+			Codecs:    []jsep.Codec{t.codec},
+			SSRCs:     []jsep.SSRC{{SSRC: t.outSSRC, CNAME: "webrtc-go", MSID: msid}},
+		})
 	}
-	return w.String()
+	return l
 }
 
 // parseSubscribeAnswer checks the browser's answer to the subscriber offer and returns its ICE
 // credentials and DTLS fingerprints.
-func parseSubscribeAnswer(raw string, tracks []*track) (transport.Parameters, error) {
-	d, err := sdpmodel.Parse([]byte(raw))
+func parseSubscribeAnswer(raw string, offer jsep.Local) (transport.Parameters, error) {
+	d, err := jsep.Parse(raw)
 	if err != nil {
 		return transport.Parameters{}, fmt.Errorf("parse subscribe answer: %w", err)
 	}
-	var remote transport.Parameters
-	for _, t := range tracks {
-		m, ok := d.MediaByMid(t.mid)
-		if !ok {
-			return remote, fmt.Errorf("subscribe answer has no mid %q", t.mid)
-		}
-		if m.Rejected() {
-			return remote, fmt.Errorf("subscribe answer rejects mid %q", t.mid)
-		}
-		if m.Setup != sdpmodel.SetupActive {
-			return remote, fmt.Errorf("subscribe answer has a=setup:%s, the server is passive", m.Setup)
-		}
-		if len(m.Fingerprints) == 0 || m.ICE.Ufrag == "" || m.ICE.Pwd == "" {
-			return remote, errors.New("subscribe answer lacks ICE credentials or fingerprint")
-		}
-		if len(remote.Fingerprints) == 0 {
-			remote = remoteParameters(m)
+	if err := jsep.DefaultRules.Check(d); err != nil {
+		return transport.Parameters{}, fmt.Errorf("subscribe answer: %w", err)
+	}
+	if err := jsep.CheckAnswer(offer, d); err != nil {
+		return transport.Parameters{}, fmt.Errorf("subscribe answer: %w", err)
+	}
+	for _, s := range d.Sections {
+		if s.Rejected {
+			return transport.Parameters{}, fmt.Errorf("subscribe answer rejects mid %q", s.Mid)
 		}
 	}
+	remote := d.Transport()
 	if len(remote.Fingerprints) == 0 {
 		return remote, errors.New("subscribe answer has no media")
 	}

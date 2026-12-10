@@ -98,6 +98,7 @@ webrtc-go uses the `cca` core module (standard library only) and `cca/pion/rtcpf
 | `media/` | One package per RTP stage: `pacer`, `feedback`, `nack`, `rewrite`, `simulcast`, `keyframe` |
 | `internal/` | Wrappers around each Pion library and other internals |
 | `cmd/devserver/` | Reference SFU, dev signaling server and browser test page |
+| `cmd/sdpdump/` | Prints the parsed `jsep.Description` of SDP files and rule violations |
 | `testdata/` | Recorded browser SDP offers and answers |
 
 Run `go run ./cmd/devserver` and open http://localhost:8080 to publish camera and microphone from a browser. The default `spike` handler answers with an ICE-lite, DTLS passive transport on UDP port 50000, logs decrypted RTP per mid and echoes the camera and microphone back over a server-offered subscriber transport. `-handler log` only logs signaling messages. `-nat1to1` sets the advertised IPs, `-debug` logs offers and answers. Browsers allow `getUserMedia` on `localhost` or over HTTPS only.
@@ -166,6 +167,13 @@ type Local struct {
 
 func Offer(l Local) (string, error)
 func Answer(remote *Description, l Local) (string, error) // checks l against the offer
+func CheckAnswer(offer Local, answer *Description) error  // checks a remote answer against our offer
+
+// Helpers for filling Local from an offer.
+func DefaultCodecs(Kind) []Codec
+func DefaultHeaderExtensions(Kind) []HeaderExtension
+func MatchCodecs(offered, supported []Codec) []Codec
+func MatchHeaderExtensions(offered, supported []HeaderExtension) []HeaderExtension
 ```
 
 ```go
