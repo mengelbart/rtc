@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webrtc-go devserver</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1rem; }
+  video { width: 320px; background: #222; margin: 0 .5rem .5rem 0; }
+  .row { margin: .5rem 0; }
+  .state span { font-family: monospace; margin-right: 1rem; }
+  #log { font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #f4f4f4; padding: .5rem; max-height: 20rem; overflow-y: auto; }
+</style>
+</head>
+<body>
+<h1>webrtc-go devserver</h1>
+
+<div class="row">
+  <button id="start">Start camera</button>
+  <button id="publish" disabled>Publish</button>
+  <label><input type="checkbox" id="simulcast"> Simulcast (3 RIDs)</label>
+  <a id="download" hidden download="offer.sdp">Download local offer SDP</a>
+</div>
+
+<div class="row state">
+  Signaling: <span id="ws-state">connecting</span>
+</div>
+<div class="row state">
+  Publisher: ice <span id="pub-ice">-</span> connection <span id="pub-conn">-</span>
+</div>
+<div class="row state">
+  Subscriber: ice <span id="sub-ice">-</span> connection <span id="sub-conn">-</span>
+</div>
+
+<div class="row">
+  <video id="local" autoplay muted playsinline></video>
+  <span id="remotes"></span>
+</div>
+
+<div id="log"></div>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const logEl = $('log');
+function log(...args) {
+  const line = args.map((a) => typeof a === 'string' ? a : JSON.stringify(a)).join(' ');
+  logEl.textContent += new Date().toISOString().slice(11, 23) + ' ' + line + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log(...args);
+}
+
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+ws.onopen = () => { $('ws-state').textContent = 'open'; };
+ws.onclose = () => { $('ws-state').textContent = 'closed'; };
+ws.onerror = () => log('websocket error');
+function send(msg) { ws.send(JSON.stringify(msg)); }
+
+let localStream = null;
+let pub = null;
+let sub = null;
+
+// Serializes remote description and candidate handling per connection.
+function queue(pc, fn) {
+  pc._queue = (pc._queue || Promise.resolve()).then(fn).catch((e) => log('error:', e.toString()));
+  return pc._queue;
+}
+
+function watchState(pc, prefix) {
+  const update = () => {
+    $(prefix + '-ice').textContent = pc.iceConnectionState;
+    $(prefix + '-conn').textContent = pc.connectionState;
+  };
+  pc.oniceconnectionstatechange = () => { update(); log(prefix, 'iceConnectionState', pc.iceConnectionState); };
+  pc.onconnectionstatechange = () => { update(); log(prefix, 'connectionState', pc.connectionState); };
+  update();
+}
+
+function trickle(pc, target) {
+  pc.onicecandidate = (e) => {
+    send({ type: 'candidate', target, candidate: e.candidate ? e.candidate.toJSON() : null });
+  };
+}
+
+function updateDownload() {
+  if (!pub || !pub.localDescription) return;
+  const blob = new Blob([pub.localDescription.sdp], { type: 'application/sdp' });
+  const a = $('download');
+  if (a.href) URL.revokeObjectURL(a.href);
+  a.href = URL.createObjectURL(blob);
+  a.hidden = false;
+}
+
+$('start').onclick = async () => {
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: { width: 1280, height: 720 } });
+    $('local').srcObject = localStream;
+    $('publish').disabled = false;
+    $('start').disabled = true;
+  } catch (e) {
+    log('getUserMedia failed:', e.toString());
+  }
+};
+
+$('publish').onclick = async () => {
+  $('publish').disabled = true;
+  $('simulcast').disabled = true;
+  pub = new RTCPeerConnection({ bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  watchState(pub, 'pub');
+  trickle(pub, 'publish');
+  pub.onicegatheringstatechange = updateDownload;
+
+  for (const track of localStream.getAudioTracks()) {
+    pub.addTransceiver(track, { direction: 'sendonly', streams: [localStream] });
+  }
+  for (const track of localStream.getVideoTracks()) {
+    const init = { direction: 'sendonly', streams: [localStream] };
+    if ($('simulcast').checked) {
+      init.sendEncodings = [
+        { rid: 'q', scaleResolutionDownBy: 4 },
+        { rid: 'h', scaleResolutionDownBy: 2 },
+        { rid: 'f' },
+      ];
+    }
+    pub.addTransceiver(track, init);
+  }
+
+  const offer = await pub.createOffer();
+  await pub.setLocalDescription(offer);
+  updateDownload();
+  send({ type: 'publish-offer', sdp: pub.localDescription.sdp });
+  log('sent publish-offer');
+};
+
+function newSubscriber() {
+  const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  watchState(pc, 'sub');
+  trickle(pc, 'subscribe');
+  pc.ontrack = (e) => {
+    log('sub ontrack', e.track.kind, e.track.id);
+    if (e.track.kind !== 'video') return;
+    const v = document.createElement('video');
+    v.autoplay = true;
+    v.playsInline = true;
+    v.muted = true;
+    v.srcObject = e.streams[0] || new MediaStream([e.track]);
+    $('remotes').appendChild(v);
+    e.track.onended = () => v.remove();
+  };
+  return pc;
+}
+
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  switch (msg.type) {
+    case 'publish-answer':
+      log('received publish-answer');
+      queue(pub, () => pub.setRemoteDescription({ type: 'answer', sdp: msg.sdp }));
+      break;
+    case 'subscribe-offer':
+      log('received subscribe-offer');
+      if (!sub) sub = newSubscriber();
+      queue(sub, async () => {
+        await sub.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+        await sub.setLocalDescription(await sub.createAnswer());
+        send({ type: 'subscribe-answer', sdp: sub.localDescription.sdp });
+        log('sent subscribe-answer');
+      });
+      break;
+    case 'candidate': {
+      const pc = msg.target === 'subscribe' ? sub : pub;
+      if (!pc) { log('candidate for unknown target', msg.target); break; }
+      queue(pc, () => msg.candidate ? pc.addIceCandidate(msg.candidate) : pc.addIceCandidate());
+      break;
+    }
+    case 'error':
+      log('server error:', msg.error);
+      break;
+    default:
+      log('unknown message', msg);
+  }
+};
+</script>
+</body>
+</html>
