@@ -1,8 +1,8 @@
 # SDP fixtures
 
-Publisher offers replayed by the tests in `internal/sdpmodel`. Every `*.sdp` file in this
+Publisher offers replayed by the tests in `jsep` and `cmd/devserver`. Every `*.sdp` file in this
 directory must parse and validate. Every file in `invalid/` must fail validation with the errors
-listed for it in `invalidFixtures` in `internal/sdpmodel/sdpmodel_test.go`.
+listed for it in `invalidFixtures` in `jsep/parse_test.go`. Every valid file must also be answered.
 
 **These offers are reconstructed, not captured.** They were written by hand to match the shape of
 real offers from the named browser versions (attribute order, codec lists, payload types, extmap
@@ -31,5 +31,5 @@ Files are stored with CRLF line endings, as browsers produce them.
 Print the parsed model of a file:
 
 ```
-go run ./internal/sdpmodel/cmd/sdpdump testdata/sdp/chrome-131-simulcast.sdp
+go run ./cmd/sdpdump testdata/sdp/chrome-131-simulcast.sdp
 ```

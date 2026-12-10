@@ -1,4 +1,4 @@
-package sdpmodel
+package jsep
 
 import (
 	"errors"
@@ -6,21 +6,22 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/sdp/v3"
 )
 
 // ErrMalformed is returned by Parse for SDP that does not follow the grammar.
 var ErrMalformed = errors.New("malformed SDP")
 
-// Parse parses raw SDP into a Description. It checks syntax only; use Validate for the
+// Parse parses SDP into a Description. It checks syntax only, Rules check the
 // negotiation rules.
-func Parse(raw []byte) (*Description, error) {
+func Parse(raw string) (*Description, error) {
 	var sd sdp.SessionDescription
-	if err := sd.Unmarshal(raw); err != nil {
+	if err := sd.UnmarshalString(raw); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	d := &Description{}
-	session := &Media{Direction: DirectionSendRecv}
+	session := &Section{Media: Media{Direction: DirectionSendRecv}}
 	for _, a := range sd.Attributes {
 		switch a.Key {
 		case "group":
@@ -29,6 +30,8 @@ func Parse(raw []byte) (*Description, error) {
 			}
 		case "extmap-allow-mixed":
 			d.ExtmapAllowMixed = true
+		case "ice-lite":
+			d.ICELite = true
 		default:
 			if err := parseTransportAttr(session, a); err != nil {
 				return nil, err
@@ -40,22 +43,24 @@ func Parse(raw []byte) (*Description, error) {
 		if err != nil {
 			return nil, fmt.Errorf("m-section %d: %w", i, err)
 		}
-		d.Media = append(d.Media, m)
+		d.Sections = append(d.Sections, m)
 	}
 	return d, nil
 }
 
-func parseMedia(md *sdp.MediaDescription, session *Media) (*Media, error) {
-	m := &Media{
-		Kind:      Kind(md.MediaName.Media),
-		Port:      md.MediaName.Port.Value,
-		Protocol:  strings.Join(md.MediaName.Protos, "/"),
-		Direction: session.Direction,
-		ICE:       session.ICE,
-		Setup:     session.Setup,
+func parseMedia(md *sdp.MediaDescription, session *Section) (*Section, error) {
+	m := &Section{
+		Media: Media{
+			Kind:      Kind(md.MediaName.Media),
+			Protocol:  strings.Join(md.MediaName.Protos, "/"),
+			Direction: session.Direction,
+		},
+		Port:  md.MediaName.Port.Value,
+		ICE:   session.ICE,
+		Setup: session.Setup,
 	}
 	m.ICE.Options = append([]string(nil), session.ICE.Options...)
-	m.Fingerprints = append([]Fingerprint(nil), session.Fingerprints...)
+	m.Fingerprints = append([]transport.Fingerprint(nil), session.Fingerprints...)
 
 	isRTP := m.Kind == KindAudio || m.Kind == KindVideo
 	if isRTP {
@@ -68,7 +73,7 @@ func parseMedia(md *sdp.MediaDescription, session *Media) (*Media, error) {
 		}
 	}
 
-	var mediaFingerprints []Fingerprint
+	var mediaFingerprints []transport.Fingerprint
 	var wildcardFB []string
 	for _, a := range md.Attributes {
 		var err error
@@ -88,7 +93,7 @@ func parseMedia(md *sdp.MediaDescription, session *Media) (*Media, error) {
 		case "candidate":
 			m.Candidates = append(m.Candidates, a.Value)
 		case "fingerprint":
-			var fp Fingerprint
+			var fp transport.Fingerprint
 			fp, err = parseFingerprint(a.Value)
 			mediaFingerprints = append(mediaFingerprints, fp)
 		case "rtpmap":
@@ -132,11 +137,15 @@ func parseMedia(md *sdp.MediaDescription, session *Media) (*Media, error) {
 	for i := range m.Codecs {
 		m.Codecs[i].Feedback = append(m.Codecs[i].Feedback, wildcardFB...)
 	}
+	m.Rejected = m.Port == 0 && !m.BundleOnly
+	if m.Kind == KindApplication {
+		m.Direction = ""
+	}
 	return m, nil
 }
 
 // parseTransportAttr handles attributes valid at session and media level.
-func parseTransportAttr(m *Media, a sdp.Attribute) error {
+func parseTransportAttr(m *Section, a sdp.Attribute) error {
 	switch a.Key {
 	case "ice-ufrag":
 		m.ICE.Ufrag = a.Value
@@ -177,7 +186,7 @@ func parsePayloadType(s string) (uint8, error) {
 }
 
 // ptAndRest splits "<pt> <rest>" and returns the codec entry for pt.
-func ptAndRest(m *Media, a sdp.Attribute) (*Codec, string, error) {
+func ptAndRest(m *Section, a sdp.Attribute) (*Codec, string, error) {
 	f, rest, _ := strings.Cut(a.Value, " ")
 	pt, err := parsePayloadType(f)
 	if err != nil {
@@ -191,7 +200,7 @@ func ptAndRest(m *Media, a sdp.Attribute) (*Codec, string, error) {
 	return nil, "", malformed(a, "payload type not on the m-line")
 }
 
-func parseRTPMap(m *Media, v string) error {
+func parseRTPMap(m *Section, v string) error {
 	a := sdp.Attribute{Key: "rtpmap", Value: v}
 	c, rest, err := ptAndRest(m, a)
 	if err != nil {
@@ -215,7 +224,7 @@ func parseRTPMap(m *Media, v string) error {
 	return nil
 }
 
-func parseFmtp(m *Media, v string) error {
+func parseFmtp(m *Section, v string) error {
 	c, rest, err := ptAndRest(m, sdp.Attribute{Key: "fmtp", Value: v})
 	if err != nil {
 		return err
@@ -225,7 +234,7 @@ func parseFmtp(m *Media, v string) error {
 }
 
 // parseRTCPFB attaches feedback to its codec and returns wildcard feedback.
-func parseRTCPFB(m *Media, v string) ([]string, error) {
+func parseRTCPFB(m *Section, v string) ([]string, error) {
 	if pt, rest, ok := strings.Cut(v, " "); ok && pt == "*" {
 		return []string{strings.TrimSpace(rest)}, nil
 	}
@@ -237,12 +246,12 @@ func parseRTCPFB(m *Media, v string) ([]string, error) {
 	return nil, nil
 }
 
-func parseFingerprint(v string) (Fingerprint, error) {
+func parseFingerprint(v string) (transport.Fingerprint, error) {
 	alg, val, ok := strings.Cut(v, " ")
 	if !ok || alg == "" || val == "" {
-		return Fingerprint{}, malformed(sdp.Attribute{Key: "fingerprint", Value: v}, "want <algorithm> <value>")
+		return transport.Fingerprint{}, malformed(sdp.Attribute{Key: "fingerprint", Value: v}, "want <algorithm> <value>")
 	}
-	return Fingerprint{Algorithm: strings.ToLower(alg), Value: strings.TrimSpace(val)}, nil
+	return transport.Fingerprint{Algorithm: strings.ToLower(alg), Value: strings.TrimSpace(val)}, nil
 }
 
 func parseExtmap(v string) (HeaderExtension, error) {
@@ -306,7 +315,7 @@ func parseSimulcast(v string) (*Simulcast, error) {
 	return s, nil
 }
 
-func parseSSRC(m *Media, v string) error {
+func parseSSRC(m *Section, v string) error {
 	a := sdp.Attribute{Key: "ssrc", Value: v}
 	idStr, attr, _ := strings.Cut(v, " ")
 	id, err := strconv.ParseUint(idStr, 10, 32)

@@ -1,11 +1,12 @@
-package sdpmodel
+package jsep
 
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
-// Validation errors. Validate wraps them in a *MediaError for section-level problems.
+// Rule violations. Section-level problems are wrapped in a *SectionError.
 var (
 	ErrNoBundle            = errors.New("no BUNDLE group")
 	ErrMultipleBundle      = errors.New("more than one BUNDLE group")
@@ -25,31 +26,41 @@ var (
 	ErrSimulcast           = errors.New("invalid simulcast")
 )
 
-// MediaError reports a validation failure of one m-section.
-type MediaError struct {
+// SectionError reports a problem with one m-section.
+type SectionError struct {
 	Index int
 	Mid   string
 	Err   error
 }
 
-func (e *MediaError) Error() string {
+func (e *SectionError) Error() string {
 	return fmt.Sprintf("m-section %d (mid %q): %v", e.Index, e.Mid, e.Err)
 }
 
-func (e *MediaError) Unwrap() error { return e.Err }
+func (e *SectionError) Unwrap() error { return e.Err }
 
-const (
-	protoRTP  = "UDP/TLS/RTP/SAVPF"
-	protoSCTP = "UDP/DTLS/SCTP"
-)
+// Rules decide whether a remote description is accepted.
+type Rules interface {
+	// Check returns nil if d is accepted, or the violations joined.
+	Check(d *Description) error
+}
 
-// Validate checks the description against the restricted negotiation rules: a single BUNDLE
-// group covering every active section, rtcp-mux, DTLS-SRTP transport with the client in the
-// active role, unified plan and RID-based simulcast only. It returns all violations joined.
-func (d *Description) Validate() error {
+// RulesFunc adapts a function to Rules.
+type RulesFunc func(d *Description) error
+
+// Check calls f(d).
+func (f RulesFunc) Check(d *Description) error { return f(d) }
+
+// DefaultRules accepts the restricted subset browsers are expected to send to
+// a DTLS passive server: a single BUNDLE group covering every accepted
+// section, rtcp-mux, DTLS-SRTP or SCTP over DTLS, the remote side in the
+// actpass or active role, unified plan and RID-based simulcast only.
+var DefaultRules Rules = RulesFunc(checkDefault)
+
+func checkDefault(d *Description) error {
 	var errs []error
-	add := func(i int, m *Media, err error) {
-		errs = append(errs, &MediaError{Index: i, Mid: m.Mid, Err: err})
+	add := func(i int, s *Section, err error) {
+		errs = append(errs, &SectionError{Index: i, Mid: s.Mid, Err: err})
 	}
 
 	var bundle []string
@@ -61,73 +72,71 @@ func (d *Description) Validate() error {
 	default:
 		errs = append(errs, ErrMultipleBundle)
 	}
-	inBundle := make(map[string]bool, len(bundle))
 	for _, mid := range bundle {
-		inBundle[mid] = true
-		if _, ok := d.MediaByMid(mid); !ok {
+		if _, ok := d.Section(mid); !ok {
 			errs = append(errs, fmt.Errorf("%w: %q", ErrUnknownBundleMid, mid))
 		}
 	}
 
-	var tagged *Media
+	var tagged *Section
 	seen := make(map[string]bool)
-	for i, m := range d.Media {
-		if m.Rejected() {
+	for i, s := range d.Sections {
+		if s.Rejected {
 			continue
 		}
-		if m.Mid == "" {
-			add(i, m, ErrNoMid)
-		} else if seen[m.Mid] {
-			add(i, m, ErrDuplicateMid)
+		if s.Mid == "" {
+			add(i, s, ErrNoMid)
+		} else if seen[s.Mid] {
+			add(i, s, ErrDuplicateMid)
 		}
-		seen[m.Mid] = true
-		if len(d.Bundle) == 1 && !inBundle[m.Mid] {
-			add(i, m, ErrNotBundled)
+		seen[s.Mid] = true
+		if len(d.Bundle) == 1 && !slices.Contains(bundle, s.Mid) {
+			add(i, s, ErrNotBundled)
 		}
-		for _, err := range m.validate() {
-			add(i, m, err)
+		for _, err := range checkSection(s) {
+			add(i, s, err)
 		}
 		if tagged == nil {
-			tagged = m
-		} else if !sameTransport(tagged, m) {
-			add(i, m, ErrTransportMismatch)
+			tagged = s
+		} else if !sameTransport(tagged, s) {
+			add(i, s, ErrTransportMismatch)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (m *Media) validate() []error {
+func checkSection(s *Section) []error {
 	var errs []error
-	switch m.Kind {
+	switch s.Kind {
 	case KindAudio, KindVideo:
-		if m.Protocol != protoRTP {
-			errs = append(errs, fmt.Errorf("%w: %s", ErrUnsupportedProtocol, m.Protocol))
+		if s.Protocol != ProtocolRTP {
+			errs = append(errs, fmt.Errorf("%w: %s", ErrUnsupportedProtocol, s.Protocol))
 		}
-		if !m.RTCPMux {
+		if !s.RTCPMux {
 			errs = append(errs, ErrNoRTCPMux)
 		}
-		errs = append(errs, m.validateSources()...)
+		errs = append(errs, checkSources(&s.Media)...)
 	case KindApplication:
-		if m.Protocol != protoSCTP {
-			errs = append(errs, fmt.Errorf("%w: %s", ErrUnsupportedProtocol, m.Protocol))
+		if s.Protocol != ProtocolSCTP {
+			errs = append(errs, fmt.Errorf("%w: %s", ErrUnsupportedProtocol, s.Protocol))
 		}
 	default:
-		errs = append(errs, fmt.Errorf("%w: %s", ErrUnsupportedKind, m.Kind))
+		errs = append(errs, fmt.Errorf("%w: %s", ErrUnsupportedKind, s.Kind))
 	}
-	if m.ICE.Ufrag == "" || m.ICE.Pwd == "" {
+	if s.ICE.Ufrag == "" || s.ICE.Pwd == "" {
 		errs = append(errs, ErrNoICECredentials)
 	}
-	if len(m.Fingerprints) == 0 {
+	if len(s.Fingerprints) == 0 {
 		errs = append(errs, ErrNoFingerprint)
 	}
-	if m.Setup != SetupActPass && m.Setup != SetupActive {
-		errs = append(errs, fmt.Errorf("%w: got %q", ErrSetupRole, m.Setup))
+	if s.Setup != SetupActPass && s.Setup != SetupActive {
+		errs = append(errs, fmt.Errorf("%w: got %q", ErrSetupRole, s.Setup))
 	}
 	return errs
 }
 
-// validateSources rejects plan-b and SSRC simulcast and checks a=simulcast against a=rid.
-func (m *Media) validateSources() []error {
+// checkSources rejects plan-b and SSRC simulcast and checks a=simulcast against a=rid.
+func checkSources(m *Media) []error {
 	var errs []error
 	repair := make(map[uint32]bool)
 	for _, g := range m.SSRCGroups {
@@ -153,14 +162,22 @@ func (m *Media) validateSources() []error {
 	if len(msids) > 1 || (primary > 1 && m.Simulcast == nil && len(errs) == 0) {
 		errs = append(errs, ErrPlanB)
 	}
+	if err := checkSimulcast(m); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
 
+// checkSimulcast checks that every rid in a=simulcast has an a=rid line in the same direction.
+func checkSimulcast(m *Media) error {
 	if m.Simulcast == nil {
-		return errs
+		return nil
 	}
 	rids := make(map[string]string, len(m.RIDs))
 	for _, r := range m.RIDs {
 		rids[r.ID] = r.Direction
 	}
+	var errs []error
 	check := func(streams [][]SimulcastStream, dir string) {
 		for _, alts := range streams {
 			for _, s := range alts {
@@ -172,17 +189,9 @@ func (m *Media) validateSources() []error {
 	}
 	check(m.Simulcast.Send, "send")
 	check(m.Simulcast.Recv, "recv")
-	return errs
+	return errors.Join(errs...)
 }
 
-func sameTransport(a, b *Media) bool {
-	if a.ICE.Ufrag != b.ICE.Ufrag || a.ICE.Pwd != b.ICE.Pwd || len(a.Fingerprints) != len(b.Fingerprints) {
-		return false
-	}
-	for i := range a.Fingerprints {
-		if a.Fingerprints[i] != b.Fingerprints[i] {
-			return false
-		}
-	}
-	return true
+func sameTransport(a, b *Section) bool {
+	return a.ICE.Ufrag == b.ICE.Ufrag && a.ICE.Pwd == b.ICE.Pwd && slices.Equal(a.Fingerprints, b.Fingerprints)
 }

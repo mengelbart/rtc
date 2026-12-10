@@ -1,6 +1,6 @@
-// Command sdpdump prints the parsed model of SDP files as JSON and reports validation errors.
+// Command sdpdump prints the parsed description of SDP files as JSON and reports rule violations.
 //
-//	go run ./internal/sdpmodel/cmd/sdpdump testdata/sdp/chrome-131-simulcast.sdp
+//	go run ./cmd/sdpdump testdata/sdp/chrome-131-simulcast.sdp
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/jsep"
 )
 
 func main() {
@@ -33,7 +33,7 @@ func dump(path string) error {
 	if err != nil {
 		return err
 	}
-	d, err := sdpmodel.Parse(raw)
+	d, err := jsep.Parse(string(raw))
 	if err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func dump(path string) error {
 		return err
 	}
 	fmt.Println(string(out))
-	if err := d.Validate(); err != nil {
+	if err := jsep.DefaultRules.Check(d); err != nil {
 		return fmt.Errorf("invalid:\n%w", err)
 	}
 	return nil
