@@ -3,6 +3,7 @@ module github.com/mengelbart/webrtc-go
 go 1.24.0
 
 require (
+	github.com/mengelbart/cca v0.0.0-20261210125654-b95967839904
 	github.com/pion/dtls/v4 v4.0.3
 	github.com/pion/ice/v5 v5.0.0-rc.11
 	github.com/pion/logging v0.2.4
