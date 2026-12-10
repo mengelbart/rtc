@@ -101,7 +101,7 @@ func TestBuildAnswer(t *testing.T) {
 	answer, err := buildAnswer(o, answerParams{
 		ICE:         ice.Credentials{Ufrag: "locU", Pwd: "localpasswordlocalpassword"},
 		Candidates:  []string{"1 1 udp 2130706431 192.0.2.1 50000 typ host"},
-		Fingerprint: placeholderFingerprint,
+		Fingerprint: "sha-256 AB:CD",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestBuildAnswer(t *testing.T) {
 		"a=ice-ufrag:locU\r\n",
 		"a=setup:passive\r\n",
 		"a=recvonly\r\n",
-		"a=fingerprint:" + placeholderFingerprint + "\r\n",
+		"a=fingerprint:sha-256 AB:CD\r\n",
 		"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
 		"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n",
 		"a=rtpmap:96 VP8/90000\r\n",
@@ -139,6 +139,9 @@ func TestBuildAnswer(t *testing.T) {
 func TestParseOfferErrors(t *testing.T) {
 	if _, err := parseOffer("v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"); err == nil {
 		t.Error("expected error for offer without ICE credentials")
+	}
+	if _, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "a=setup:actpass", "a=setup:passive")); err == nil {
+		t.Error("expected error for passive offer")
 	}
 	o, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "VP8", "XYZ"))
 	if err != nil {

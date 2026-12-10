@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mengelbart/webrtc-go/internal/dtls"
 	"github.com/mengelbart/webrtc-go/internal/ice"
 )
 
@@ -55,7 +56,12 @@ func main() {
 		if *nat1to1 != "" {
 			cfg.NAT1To1IPs = strings.Split(*nat1to1, ",")
 		}
-		h = newSpikeHandler(log, cfg)
+		cert, err := dtls.GenerateCertificate()
+		if err != nil {
+			fail("certificate", err)
+		}
+		log.Info("DTLS certificate", "fingerprint", cert.Fingerprint())
+		h = newSpikeHandler(log, cfg, cert)
 	default:
 		log.Error("unknown handler", "handler", *handler)
 		os.Exit(2)

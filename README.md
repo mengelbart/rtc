@@ -78,6 +78,8 @@ The controller's pacing rate (bit/s) is the bandwidth estimate that drives the `
 | `cmd/devserver/` | Dev signaling server and browser test page |
 | `testdata/` | Recorded browser SDP offers and answers |
 
+Run `go run ./cmd/devserver` and open http://localhost:8080 to publish camera and microphone from a browser. The default `spike` handler answers with an ICE-lite, DTLS passive transport on UDP port 50000 and logs decrypted RTP. `-handler log` only logs signaling messages. `-nat1to1` sets the advertised IPs, `-debug` logs offers and answers. Browsers allow `getUserMedia` on `localhost` or over HTTPS only.
+
 Pion versions follow the `pion/webrtc/v5` line (`dtls/v4`, `ice/v5`, `stun/v5`), for DTLS 1.3. `ice/v5` and `stun/v5` are release candidates until v5 is released. Run `go mod download` once to build offline.
 
 ## Restricted negotiation for browsers
