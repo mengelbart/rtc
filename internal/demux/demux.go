@@ -75,17 +75,27 @@ const receiveMTU = 8192
 // maxBufferSize bounds the bytes queued per endpoint.
 const maxBufferSize = 1000 * 1000
 
+// Handler receives a packet of a kind without an endpoint and the time it was read.
+// b is valid only until the handler returns.
+type Handler func(kind Kind, b []byte, received time.Time)
+
 // Demux reads packets from a connection and queues each on the endpoint of its kind.
 type Demux struct {
 	conn      net.Conn
 	endpoints map[Kind]*Endpoint
+	handler   Handler
 	done      chan struct{}
 	closeOnce sync.Once
 }
 
 // New starts demultiplexing conn into one endpoint per kind. Packets of other kinds are dropped.
 func New(conn net.Conn, kinds ...Kind) *Demux {
-	d := &Demux{conn: conn, endpoints: map[Kind]*Endpoint{}, done: make(chan struct{})}
+	return NewHandler(conn, nil, kinds...)
+}
+
+// NewHandler is like New but passes packets of other kinds to h on the read goroutine.
+func NewHandler(conn net.Conn, h Handler, kinds ...Kind) *Demux {
+	d := &Demux{conn: conn, endpoints: map[Kind]*Endpoint{}, handler: h, done: make(chan struct{})}
 	for _, k := range kinds {
 		buf := packetio.NewBuffer()
 		buf.SetLimitSize(maxBufferSize)
@@ -122,9 +132,13 @@ func (d *Demux) readLoop() {
 		if err != nil {
 			return
 		}
-		if e := d.endpoints[Classify(b[:n])]; e != nil {
+		now := time.Now()
+		kind := Classify(b[:n])
+		if e := d.endpoints[kind]; e != nil {
 			// Full or closed endpoints drop the packet.
 			_, _ = e.buf.Write(b[:n], nil)
+		} else if d.handler != nil {
+			d.handler(kind, b[:n], now)
 		}
 	}
 }

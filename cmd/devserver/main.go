@@ -7,11 +7,11 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/internal/dtls"
-	"github.com/mengelbart/webrtc-go/internal/ice"
+	"github.com/mengelbart/webrtc-go/transport"
 )
 
 //go:embed static
@@ -46,22 +46,28 @@ func main() {
 	case "log":
 		h = &logHandler{log: log}
 	case "spike":
-		mux, err := ice.ListenUDPMux(*udpAddr, nil)
+		mux, err := transport.ListenMux(*udpAddr, transport.MuxConfig{Logger: log})
 		if err != nil {
-			fail("ICE mux", err)
+			fail("mux", err)
 		}
 		defer mux.Close()
-		log.Info("ICE mux listening", "addr", mux.LocalAddr())
-		cfg := ice.Config{Mux: mux, IncludeLoopback: *loopback}
-		if *nat1to1 != "" {
-			cfg.NAT1To1IPs = strings.Split(*nat1to1, ",")
-		}
-		cert, err := dtls.GenerateCertificate()
+		log.Info("mux listening", "addr", mux.LocalAddr())
+		cert, err := transport.GenerateCertificate()
 		if err != nil {
 			fail("certificate", err)
 		}
 		log.Info("DTLS certificate", "fingerprint", cert.Fingerprint())
-		h = newSpikeHandler(log, cfg, cert)
+		cfg := transport.Config{Mux: mux, Certificate: cert, IncludeLoopback: *loopback}
+		if *nat1to1 != "" {
+			for _, s := range strings.Split(*nat1to1, ",") {
+				a, err := netip.ParseAddr(strings.TrimSpace(s))
+				if err != nil {
+					fail("nat1to1", err)
+				}
+				cfg.PublicAddrs = append(cfg.PublicAddrs, a)
+			}
+		}
+		h = newSpikeHandler(log, cfg)
 	default:
 		log.Error("unknown handler", "handler", *handler)
 		os.Exit(2)

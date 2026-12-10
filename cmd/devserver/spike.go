@@ -1,25 +1,20 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/demux"
-	"github.com/mengelbart/webrtc-go/internal/dtls"
-	"github.com/mengelbart/webrtc-go/internal/ice"
 	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
-	"github.com/mengelbart/webrtc-go/internal/srtp"
+	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
 
 const (
-	dtlsHandshakeTimeout = 30 * time.Second
-	rtpLogInterval       = time.Second
+	rtpLogInterval = time.Second
 	// pliSenderSSRC is the sender SSRC of keyframe requests the server originates.
 	pliSenderSSRC = 1
 )
@@ -27,9 +22,9 @@ const (
 // spikeHandler answers publish offers with an ICE-lite, DTLS passive transport on the shared mux,
 // logs the decrypted RTP and echoes each published track back over a server-offered subscriber transport.
 type spikeHandler struct {
-	log  *slog.Logger
-	ice  ice.Config
-	cert *dtls.Certificate
+	log *slog.Logger
+	// cfg is the transport configuration shared by all connections.
+	cfg transport.Config
 	// onRTP, if set, is called for every decrypted publisher RTP packet.
 	onRTP func(hdr *rtp.Header, size int)
 
@@ -37,8 +32,8 @@ type spikeHandler struct {
 	clients map[string]*client
 }
 
-func newSpikeHandler(log *slog.Logger, cfg ice.Config, cert *dtls.Certificate) *spikeHandler {
-	return &spikeHandler{log: log, ice: cfg, cert: cert, clients: map[string]*client{}}
+func newSpikeHandler(log *slog.Logger, cfg transport.Config) *spikeHandler {
+	return &spikeHandler{log: log, cfg: cfg, clients: map[string]*client{}}
 }
 
 func (h *spikeHandler) Connect(Peer) {}
@@ -91,7 +86,7 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	log.Info("publish offer", "media", len(o.Media), "ufrag", o.ICE.Ufrag)
+	log.Info("publish offer", "media", len(o.Media), "ufrag", o.Remote.ICEUfrag)
 	c := newClient(h, log, o)
 	if len(c.tracks) == 0 {
 		return errors.New("offer has no sendable VP8 or Opus media")
@@ -101,16 +96,13 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	answer, err := buildAnswer(o, answerParams{
-		ICE:         pub.transport.LocalCredentials(),
-		Candidates:  pub.transport.LocalCandidates(),
-		Fingerprint: h.cert.Fingerprint(),
-	})
+	pub.t.OnRTP(c.onPubRTP)
+	answer, err := buildAnswer(o, pub.t.LocalParameters())
 	if err != nil {
 		pub.close()
 		return err
 	}
-	if err := pub.transport.Start(o.ICE); err != nil {
+	if err := pub.t.Start(o.Remote); err != nil {
 		pub.close()
 		return err
 	}
@@ -121,12 +113,9 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 		pub.close()
 		return err
 	}
+	sub.t.OnRTCP(c.onSubRTCP)
 	c.sub = sub
-	subOffer := buildSubscribeOffer(c.tracks, answerParams{
-		ICE:         sub.transport.LocalCredentials(),
-		Candidates:  sub.transport.LocalCandidates(),
-		Fingerprint: h.cert.Fingerprint(),
-	})
+	subOffer := buildSubscribeOffer(c.tracks, sub.t.LocalParameters())
 
 	h.mu.Lock()
 	old := h.clients[p.ID()]
@@ -140,7 +129,6 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 	if err := p.Send(Message{Type: TypePublishAnswer, SDP: answer}); err != nil {
 		return err
 	}
-	go c.runPublisher(o.Fingerprint)
 
 	log.Debug("subscribe offer\n" + subOffer)
 	return p.Send(Message{Type: TypeSubscribeOffer, SDP: subOffer})
@@ -183,9 +171,10 @@ type client struct {
 
 	tracks                            []*track
 	midExtID, ridExtID, repairedExtID int
-	remoteFingerprint                 string
 
 	pub, sub *connection
+	// rtpLog rate-limits the per-SSRC RTP log, only used by onPubRTP.
+	rtpLog map[uint32]*rtpLogState
 
 	mu      sync.Mutex
 	streams map[uint32]stream
@@ -195,7 +184,7 @@ type client struct {
 }
 
 func newClient(h *spikeHandler, log *slog.Logger, o *offer) *client {
-	c := &client{h: h, log: log, remoteFingerprint: o.Fingerprint, streams: map[uint32]stream{}, unknown: map[uint32]bool{}}
+	c := &client{h: h, log: log, rtpLog: map[uint32]*rtpLogState{}, streams: map[uint32]stream{}, unknown: map[uint32]bool{}}
 	for _, m := range o.Media {
 		if !m.accepted() || m.Direction == sdpmodel.DirectionRecvOnly || m.Direction == sdpmodel.DirectionInactive {
 			continue
@@ -222,14 +211,24 @@ func newClient(h *spikeHandler, log *slog.Logger, o *offer) *client {
 }
 
 func (c *client) newConnection(name string) (*connection, error) {
-	t, err := ice.NewLite(c.h.ice)
+	log := c.log.With("transport", name)
+	cfg := c.h.cfg
+	cfg.Logger = log
+	t, err := transport.New(cfg)
 	if err != nil {
 		return nil, err
 	}
-	log := c.log.With("transport", name)
-	t.OnStateChange(func(s ice.State) { log.Info("ICE state", "state", s) })
-	ctx, cancel := context.WithCancel(context.Background())
-	return &connection{transport: t, cancel: cancel, ctx: ctx, ready: make(chan struct{}), log: log}, nil
+	conn := &connection{t: t, ready: make(chan struct{}), closed: make(chan struct{})}
+	t.OnStateChange(func(s transport.State) {
+		log.Info("transport state", "state", s)
+		switch s {
+		case transport.StateConnected:
+			conn.readyOnce.Do(func() { close(conn.ready) })
+		case transport.StateFailed, transport.StateClosed:
+			conn.closeOnce.Do(func() { close(conn.closed) })
+		}
+	})
+	return conn, nil
 }
 
 func (c *client) close() {
@@ -252,12 +251,12 @@ func (c *client) addCandidate(target, candidate string) error {
 			return nil
 		}
 	}
-	return conn.transport.AddRemoteCandidate(candidate)
+	return conn.t.AddRemoteCandidate(candidate)
 }
 
 func (c *client) handleSubscribeAnswer(raw string) error {
 	c.log.Debug("subscribe answer\n" + raw)
-	creds, fingerprint, err := parseSubscribeAnswer(raw, c.tracks)
+	remote, err := parseSubscribeAnswer(raw, c.tracks)
 	if err != nil {
 		return err
 	}
@@ -268,30 +267,25 @@ func (c *client) handleSubscribeAnswer(raw string) error {
 	}
 	c.subStarted = true
 	c.mu.Unlock()
-	if err := c.sub.transport.Start(creds); err != nil {
+	if err := c.sub.t.Start(remote); err != nil {
 		return err
 	}
-	go c.runSubscriber(fingerprint)
+	go c.requestInitialKeyframes()
 	return nil
 }
 
-func (c *client) runPublisher(remoteFingerprint string) {
-	c.pub.run(c.h.cert, remoteFingerprint, c.onPubRTP, func(r srtp.RTCPReader) { drainRTCP(r, c.log) })
-}
-
-func (c *client) runSubscriber(remoteFingerprint string) {
-	go func() {
-		select {
-		case <-c.sub.ready:
-			for _, t := range c.tracks {
-				if t.kind == sdpmodel.KindVideo {
-					c.requestKeyframe(t)
-				}
-			}
-		case <-c.sub.ctx.Done():
+// requestInitialKeyframes asks the publisher for keyframes once the subscriber is connected.
+func (c *client) requestInitialKeyframes() {
+	select {
+	case <-c.sub.ready:
+	case <-c.sub.closed:
+		return
+	}
+	for _, t := range c.tracks {
+		if t.kind == sdpmodel.KindVideo {
+			c.requestKeyframe(t)
 		}
-	}()
-	c.sub.run(c.h.cert, remoteFingerprint, nil, c.onSubRTCP)
+	}
 }
 
 // lookup returns the stream of an inbound publisher packet, learning SSRCs from the mid and rid extensions.
@@ -339,11 +333,24 @@ func (c *client) lookup(hdr *rtp.Header) (stream, bool) {
 	return s, true
 }
 
+// rtpLogState counts the packets of one publisher SSRC since its last log line.
+type rtpLogState struct {
+	last    time.Time
+	packets int
+}
+
 // onPubRTP handles one decrypted publisher packet and forwards it to the subscriber.
-func (c *client) onPubRTP(hdr *rtp.Header, pkt []byte) {
+func (c *client) onPubRTP(p transport.Packet) {
+	pkt := p.Data
+	hdr := &rtp.Header{}
+	if _, err := hdr.Unmarshal(pkt); err != nil {
+		c.log.Debug("bad RTP packet", "err", err)
+		return
+	}
 	if c.h.onRTP != nil {
 		c.h.onRTP(hdr, len(pkt))
 	}
+	c.logRTP(hdr, p)
 	s, ok := c.lookup(hdr)
 	if !ok || s.rid != s.track.forwardRID || hdr.PayloadType != s.track.pubPT {
 		return
@@ -360,38 +367,51 @@ func (c *client) onPubRTP(hdr *rtp.Header, pkt []byte) {
 	out.Extension, out.Extensions = false, nil
 	out.CSRC = nil
 	payload := pkt[hdr.MarshalSize() : len(pkt)-int(hdr.PaddingSize)]
-	if _, err := c.sub.sess().WriteRTP(&out, payload); err != nil {
+	b, err := (&rtp.Packet{Header: out, Payload: payload}).Marshal()
+	if err != nil {
+		return
+	}
+	if _, err := c.sub.t.WriteRTP(b, transport.ECNNotECT); err != nil {
 		c.log.Debug("forward RTP", "err", err)
 	}
 }
 
+// logRTP logs at most one line per rtpLogInterval and publisher SSRC.
+func (c *client) logRTP(hdr *rtp.Header, p transport.Packet) {
+	st := c.rtpLog[hdr.SSRC]
+	if st == nil {
+		st = &rtpLogState{}
+		c.rtpLog[hdr.SSRC] = st
+	}
+	st.packets++
+	if p.Received.Sub(st.last) < rtpLogInterval {
+		return
+	}
+	c.log.Info("RTP", "ssrc", hdr.SSRC, "pt", hdr.PayloadType, "seq", hdr.SequenceNumber, "ts", hdr.Timestamp, "size", len(p.Data), "packets", st.packets)
+	st.last = p.Received
+	st.packets = 0
+}
+
 // onSubRTCP forwards keyframe requests from the subscriber to the publisher.
-func (c *client) onSubRTCP(r srtp.RTCPReader) {
-	buf := make([]byte, 1500)
-	for {
-		n, err := r.Read(buf)
-		if err != nil {
-			return
-		}
-		pkts, err := rtcp.Unmarshal(buf[:n])
-		if err != nil {
-			continue
-		}
-		for _, p := range pkts {
-			var media []uint32
-			switch p := p.(type) {
-			case *rtcp.PictureLossIndication:
-				media = []uint32{p.MediaSSRC}
-			case *rtcp.FullIntraRequest:
-				for _, e := range p.FIR {
-					media = append(media, e.SSRC)
-				}
+func (c *client) onSubRTCP(p transport.Packet) {
+	pkts, err := rtcp.Unmarshal(p.Data)
+	if err != nil {
+		return
+	}
+	for _, p := range pkts {
+		var media []uint32
+		switch p := p.(type) {
+		case *rtcp.PictureLossIndication:
+			media = []uint32{p.MediaSSRC}
+		case *rtcp.FullIntraRequest:
+			for _, e := range p.FIR {
+				media = append(media, e.SSRC)
 			}
-			for _, ssrc := range media {
-				for _, t := range c.tracks {
-					if t.outSSRC == ssrc {
-						c.requestKeyframe(t)
-					}
+		}
+		for _, ssrc := range media {
+			for _, t := range c.tracks {
+				if t.outSSRC == ssrc {
+					c.requestKeyframe(t)
 				}
 			}
 		}
@@ -414,128 +434,20 @@ func (c *client) requestKeyframe(t *track) {
 		return
 	}
 	c.log.Debug("PLI to publisher", "ssrc", ssrc, "mid", t.mid)
-	if _, err := c.pub.sess().WriteRTCP(b); err != nil {
+	if err := c.pub.t.WriteRTCP(b); err != nil {
 		c.log.Debug("write PLI", "err", err)
 	}
 }
 
-// connection is one ICE, DTLS and SRTP pipeline.
+// connection is one transport and its connection state.
 type connection struct {
-	transport ice.Transport
-	ctx       context.Context
-	cancel    context.CancelFunc
-	log       *slog.Logger
-
-	// ready is closed once SRTP is keyed and srtp is set.
-	ready chan struct{}
-	srtp  srtp.Session
+	t transport.Transport
+	// ready is closed once the transport first reaches StateConnected.
+	ready     chan struct{}
+	readyOnce sync.Once
+	// closed is closed once the transport failed or closed.
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
-func (c *connection) sess() srtp.Session { return c.srtp }
-
-func (c *connection) close() {
-	c.cancel()
-	_ = c.transport.Close()
-}
-
-// run connects the transport and reads RTP and RTCP until it closes.
-func (c *connection) run(cert *dtls.Certificate, remoteFingerprint string, onRTP func(*rtp.Header, []byte), onRTCP func(srtp.RTCPReader)) {
-	log := c.log
-	conn, err := c.transport.Conn(c.ctx)
-	if err != nil {
-		log.Warn("ICE did not connect", "err", err)
-		return
-	}
-	log.Info("ICE connected", "local", conn.LocalAddr(), "remote", conn.RemoteAddr())
-
-	dm := demux.New(conn, demux.KindDTLS, demux.KindRTP, demux.KindRTCP)
-	defer dm.Close()
-
-	hctx, cancel := context.WithTimeout(c.ctx, dtlsHandshakeTimeout)
-	d, err := dtls.Accept(hctx, dm.Endpoint(demux.KindDTLS), dtls.Config{
-		Certificate:       cert,
-		RemoteFingerprint: remoteFingerprint,
-	})
-	cancel()
-	if err != nil {
-		log.Warn("DTLS failed", "err", err)
-		return
-	}
-	defer d.Close()
-
-	sess, err := srtp.New(srtp.Config{
-		Keys:    d,
-		Profile: d.SRTPProtectionProfile(),
-		RTP:     dm.Endpoint(demux.KindRTP),
-		RTCP:    dm.Endpoint(demux.KindRTCP),
-	})
-	if err != nil {
-		log.Warn("SRTP setup failed", "err", err)
-		return
-	}
-	defer sess.Close()
-	log.Info("DTLS connected", "srtp_profile", fmt.Sprintf("%#04x", d.SRTPProtectionProfile()))
-	c.srtp = sess
-	close(c.ready)
-
-	go func() {
-		for {
-			r, err := sess.AcceptRTP()
-			if err != nil {
-				return
-			}
-			go readRTP(r, onRTP, log)
-		}
-	}()
-	go func() {
-		for {
-			r, err := sess.AcceptRTCP()
-			if err != nil {
-				return
-			}
-			if onRTCP != nil {
-				go onRTCP(r)
-			}
-		}
-	}()
-
-	select {
-	case <-c.ctx.Done():
-	case <-dm.Done():
-	}
-	log.Info("transport closed")
-}
-
-// readRTP passes the packets of one stream to onRTP and logs at most one line per rtpLogInterval.
-func readRTP(r srtp.RTPReader, onRTP func(*rtp.Header, []byte), log *slog.Logger) {
-	if onRTP == nil {
-		return
-	}
-	log = log.With("ssrc", r.SSRC())
-	buf := make([]byte, 1500)
-	var last time.Time
-	packets := 0
-	for {
-		n, hdr, err := r.ReadRTP(buf)
-		if err != nil {
-			return
-		}
-		onRTP(hdr, buf[:n])
-		packets++
-		if now := time.Now(); now.Sub(last) >= rtpLogInterval {
-			log.Info("RTP", "pt", hdr.PayloadType, "seq", hdr.SequenceNumber, "ts", hdr.Timestamp, "size", n, "packets", packets)
-			last = now
-			packets = 0
-		}
-	}
-}
-
-func drainRTCP(r srtp.RTCPReader, log *slog.Logger) {
-	log.Debug("new RTCP stream", "ssrc", r.SSRC())
-	buf := make([]byte, 1500)
-	for {
-		if _, err := r.Read(buf); err != nil {
-			return
-		}
-	}
-}
+func (c *connection) close() { _ = c.t.Close() }

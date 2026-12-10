@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mengelbart/webrtc-go/internal/ice"
 	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/transport"
 )
 
 // chromeLikeOffer is a trimmed publish offer in the shape Chrome sends with max-bundle.
@@ -68,10 +68,12 @@ const chromeLikeOffer = "v=0\r\n" +
 	"a=rid:f send\r\n" +
 	"a=simulcast:send q;h;f\r\n"
 
-var testParams = answerParams{
-	ICE:         ice.Credentials{Ufrag: "locU", Pwd: "localpasswordlocalpassword"},
-	Candidates:  []string{"1 1 udp 2130706431 192.0.2.1 50000 typ host"},
-	Fingerprint: "sha-256 AB:CD",
+var testParams = transport.Parameters{
+	ICEUfrag:     "locU",
+	ICEPassword:  "localpasswordlocalpassword",
+	ICELite:      true,
+	Fingerprints: []transport.Fingerprint{{Algorithm: "sha-256", Value: "AB:CD"}},
+	Candidates:   []string{"1 1 udp 2130706431 192.0.2.1 50000 typ host"},
 }
 
 func TestParseOffer(t *testing.T) {
@@ -79,11 +81,11 @@ func TestParseOffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.ICE != (ice.Credentials{Ufrag: "remU", Pwd: "remotepasswordremotepassword"}) {
-		t.Errorf("ICE credentials %+v", o.ICE)
+	if o.Remote.ICEUfrag != "remU" || o.Remote.ICEPassword != "remotepasswordremotepassword" {
+		t.Errorf("ICE credentials %+v", o.Remote)
 	}
-	if !strings.HasPrefix(o.Fingerprint, "sha-256 11:22") {
-		t.Errorf("fingerprint %q", o.Fingerprint)
+	if len(o.Remote.Fingerprints) != 1 || o.Remote.Fingerprints[0].Algorithm != "sha-256" || !strings.HasPrefix(o.Remote.Fingerprints[0].Value, "11:22") {
+		t.Errorf("fingerprints %+v", o.Remote.Fingerprints)
 	}
 	if len(o.Media) != 2 {
 		t.Fatalf("got %d media", len(o.Media))
@@ -269,11 +271,11 @@ func TestParseSubscribeAnswer(t *testing.T) {
 			"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n" +
 			"m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\n"
 	}
-	creds, fp, err := parseSubscribeAnswer(answer("active"), tracks)
-	if err != nil || creds.Ufrag != "u" || fp != "sha-256 AA:BB" {
-		t.Fatalf("got %+v %q %v", creds, fp, err)
+	remote, err := parseSubscribeAnswer(answer("active"), tracks)
+	if err != nil || remote.ICEUfrag != "u" || len(remote.Fingerprints) != 1 || remote.Fingerprints[0] != (transport.Fingerprint{Algorithm: "sha-256", Value: "AA:BB"}) {
+		t.Fatalf("got %+v %v", remote, err)
 	}
-	if _, _, err := parseSubscribeAnswer(answer("passive"), tracks); err == nil {
+	if _, err := parseSubscribeAnswer(answer("passive"), tracks); err == nil {
 		t.Error("expected error for passive answer")
 	}
 }

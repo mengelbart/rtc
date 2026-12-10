@@ -1,134 +1,75 @@
-// Package srtp wraps pion/srtp sessions keyed from a DTLS-SRTP handshake.
+// Package srtp wraps pion/srtp contexts keyed from a DTLS-SRTP handshake.
 package srtp
 
 import (
 	"errors"
-	"net"
+	"sync"
 
-	"github.com/pion/logging"
-	"github.com/pion/rtp"
 	"github.com/pion/srtp/v3"
 )
 
 // KeyingMaterialExporter exports keying material from a DTLS association.
 type KeyingMaterialExporter = srtp.KeyingMaterialExporter
 
-// Session decrypts inbound SRTP and SRTCP of one transport.
-type Session interface {
-	// AcceptRTP returns the next inbound RTP stream.
-	AcceptRTP() (RTPReader, error)
-	// AcceptRTCP returns the next inbound RTCP stream.
-	AcceptRTCP() (RTCPReader, error)
-	// WriteRTP encrypts and sends one RTP packet.
-	WriteRTP(h *rtp.Header, payload []byte) (int, error)
-	// WriteRTCP encrypts and sends one marshaled compound RTCP packet.
-	WriteRTCP(b []byte) (int, error)
-	Close() error
+// replayWindow is the replay protection window for inbound SRTP and SRTCP.
+const replayWindow = 64
+
+// Context protects outbound and unprotects inbound packets of one transport.
+// Encryption and decryption may run concurrently with each other.
+type Context struct {
+	txMu sync.Mutex
+	tx   *srtp.Context
+
+	rxMu sync.Mutex
+	rx   *srtp.Context
 }
 
-// RTPReader reads decrypted RTP packets of one SSRC.
-type RTPReader interface {
-	SSRC() uint32
-	ReadRTP(b []byte) (int, *rtp.Header, error)
-	Close() error
-}
-
-// RTCPReader reads decrypted RTCP packets of one SSRC.
-type RTCPReader interface {
-	SSRC() uint32
-	Read(b []byte) (int, error)
-	Close() error
-}
-
-// Config configures a Session.
-type Config struct {
-	Keys KeyingMaterialExporter
-	// Profile is the IANA SRTP protection profile negotiated by DTLS.
-	Profile uint16
-	// IsClient is true when the local side was the DTLS client.
-	IsClient bool
-	// RTP and RTCP carry the SRTP and SRTCP packets of the transport.
-	RTP, RTCP     net.Conn
-	LoggerFactory logging.LoggerFactory
-}
-
-type session struct {
-	rtp   *srtp.SessionSRTP
-	rtcp  *srtp.SessionSRTCP
-	rtpW  *srtp.WriteStreamSRTP
-	rtcpW *srtp.WriteStreamSRTCP
-}
-
-// New derives the SRTP keys (RFC 5764) and starts the SRTP and SRTCP sessions.
-func New(cfg Config) (Session, error) {
-	if cfg.Keys == nil || cfg.RTP == nil || cfg.RTCP == nil {
-		return nil, errors.New("srtp: incomplete config")
+// New derives the SRTP keys (RFC 5764) for the negotiated IANA protection profile.
+// isClient is true when the local side was the DTLS client.
+func New(keys KeyingMaterialExporter, profile uint16, isClient bool) (*Context, error) {
+	if keys == nil {
+		return nil, errors.New("srtp: no keying material")
 	}
-	newConfig := func() (*srtp.Config, error) {
-		c := &srtp.Config{Profile: srtp.ProtectionProfile(cfg.Profile), LoggerFactory: cfg.LoggerFactory}
-		if err := c.ExtractSessionKeysFromDTLS(cfg.Keys, cfg.IsClient); err != nil {
-			return nil, err
-		}
-		return c, nil
+	cfg := srtp.Config{Profile: srtp.ProtectionProfile(profile)}
+	if err := cfg.ExtractSessionKeysFromDTLS(keys, isClient); err != nil {
+		return nil, err
 	}
-	rtpConfig, err := newConfig()
+	tx, err := srtp.CreateContext(cfg.Keys.LocalMasterKey, cfg.Keys.LocalMasterSalt, cfg.Profile)
 	if err != nil {
 		return nil, err
 	}
-	rtcpConfig, err := newConfig()
+	rx, err := srtp.CreateContext(cfg.Keys.RemoteMasterKey, cfg.Keys.RemoteMasterSalt, cfg.Profile,
+		srtp.SRTPReplayProtection(replayWindow), srtp.SRTCPReplayProtection(replayWindow))
 	if err != nil {
 		return nil, err
 	}
-	rtpSession, err := srtp.NewSessionSRTP(cfg.RTP, rtpConfig)
-	if err != nil {
-		return nil, err
-	}
-	rtcpSession, err := srtp.NewSessionSRTCP(cfg.RTCP, rtcpConfig)
-	if err != nil {
-		_ = rtpSession.Close()
-		return nil, err
-	}
-	s := &session{rtp: rtpSession, rtcp: rtcpSession}
-	if s.rtpW, err = rtpSession.OpenWriteStream(); err == nil {
-		s.rtcpW, err = rtcpSession.OpenWriteStream()
-	}
-	if err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	return s, nil
+	return &Context{tx: tx, rx: rx}, nil
 }
 
-func (s *session) WriteRTP(h *rtp.Header, payload []byte) (int, error) {
-	return s.rtpW.WriteRTP(h, payload)
+// EncryptRTP protects a marshaled RTP packet into dst, growing it if needed.
+func (c *Context) EncryptRTP(dst, pkt []byte) ([]byte, error) {
+	c.txMu.Lock()
+	defer c.txMu.Unlock()
+	return c.tx.EncryptRTP(dst, pkt, nil)
 }
 
-func (s *session) WriteRTCP(b []byte) (int, error) { return s.rtcpW.Write(b) }
-
-func (s *session) AcceptRTP() (RTPReader, error) {
-	r, _, err := s.rtp.AcceptStream()
-	if err != nil {
-		return nil, err
-	}
-	return rtpReader{r}, nil
+// EncryptRTCP protects a marshaled compound RTCP packet into dst, growing it if needed.
+func (c *Context) EncryptRTCP(dst, pkt []byte) ([]byte, error) {
+	c.txMu.Lock()
+	defer c.txMu.Unlock()
+	return c.tx.EncryptRTCP(dst, pkt, nil)
 }
 
-func (s *session) AcceptRTCP() (RTCPReader, error) {
-	r, _, err := s.rtcp.AcceptStream()
-	if err != nil {
-		return nil, err
-	}
-	return rtcpReader{r}, nil
+// DecryptRTP unprotects an SRTP packet into dst, growing it if needed.
+func (c *Context) DecryptRTP(dst, pkt []byte) ([]byte, error) {
+	c.rxMu.Lock()
+	defer c.rxMu.Unlock()
+	return c.rx.DecryptRTP(dst, pkt, nil)
 }
 
-func (s *session) Close() error {
-	return errors.Join(s.rtp.Close(), s.rtcp.Close())
+// DecryptRTCP unprotects an SRTCP packet into dst, growing it if needed.
+func (c *Context) DecryptRTCP(dst, pkt []byte) ([]byte, error) {
+	c.rxMu.Lock()
+	defer c.rxMu.Unlock()
+	return c.rx.DecryptRTCP(dst, pkt, nil)
 }
-
-type rtpReader struct{ *srtp.ReadStreamSRTP }
-
-func (r rtpReader) SSRC() uint32 { return r.GetSSRC() }
-
-type rtcpReader struct{ *srtp.ReadStreamSRTCP }
-
-func (r rtcpReader) SSRC() uint32 { return r.GetSSRC() }

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/internal/ice"
 	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/transport"
 )
 
 // Header extension URIs the spike negotiates.
@@ -26,9 +26,9 @@ var preferredCodecs = map[sdpmodel.Kind][]string{
 
 // offer holds the parts of a publish offer the spike answer needs.
 type offer struct {
-	ICE         ice.Credentials
-	Fingerprint string
-	Media       []*offerMedia
+	// Remote holds the ICE credentials and fingerprints of the first active section.
+	Remote transport.Parameters
+	Media  []*offerMedia
 }
 
 type offerMedia struct {
@@ -56,16 +56,24 @@ func parseOffer(raw string) (*offer, error) {
 		om.RepairedRIDExtID, _ = m.HeaderExtensionID(repairedRIDExtURI)
 		om.Codec = pickCodec(m)
 		o.Media = append(o.Media, om)
-		if m.Rejected() || o.Fingerprint != "" {
+		if m.Rejected() || len(o.Remote.Fingerprints) > 0 {
 			continue
 		}
-		o.ICE = ice.Credentials{Ufrag: m.ICE.Ufrag, Pwd: m.ICE.Pwd}
-		o.Fingerprint = m.Fingerprints[0].Algorithm + " " + m.Fingerprints[0].Value
+		o.Remote = remoteParameters(m)
 	}
-	if o.Fingerprint == "" {
+	if len(o.Remote.Fingerprints) == 0 {
 		return nil, errors.New("offer has no active media")
 	}
 	return o, nil
+}
+
+// remoteParameters returns the ICE credentials and fingerprints of m.
+func remoteParameters(m *sdpmodel.Media) transport.Parameters {
+	p := transport.Parameters{ICEUfrag: m.ICE.Ufrag, ICEPassword: m.ICE.Pwd}
+	for _, fp := range m.Fingerprints {
+		p.Fingerprints = append(p.Fingerprints, transport.Fingerprint{Algorithm: fp.Algorithm, Value: fp.Value})
+	}
+	return p
 }
 
 func pickCodec(m *sdpmodel.Media) *sdpmodel.Codec {
@@ -91,13 +99,6 @@ func answerDirection(offered sdpmodel.Direction) sdpmodel.Direction {
 	return sdpmodel.DirectionInactive
 }
 
-// answerParams are the server-side values of an answer or offer.
-type answerParams struct {
-	ICE         ice.Credentials
-	Candidates  []string
-	Fingerprint string
-}
-
 // sdpWriter writes CRLF-terminated lines.
 type sdpWriter struct{ strings.Builder }
 
@@ -115,10 +116,12 @@ func (w *sdpWriter) header(bundle []string) {
 	w.line("a=ice-lite")
 }
 
-func (w *sdpWriter) transport(p answerParams, setup string, candidates bool) {
-	w.line("a=ice-ufrag:%s", p.ICE.Ufrag)
-	w.line("a=ice-pwd:%s", p.ICE.Pwd)
-	w.line("a=fingerprint:%s", p.Fingerprint)
+func (w *sdpWriter) transport(p transport.Parameters, setup string, candidates bool) {
+	w.line("a=ice-ufrag:%s", p.ICEUfrag)
+	w.line("a=ice-pwd:%s", p.ICEPassword)
+	for _, fp := range p.Fingerprints {
+		w.line("a=fingerprint:%s", fp)
+	}
 	w.line("a=setup:%s", setup)
 	w.line("a=rtcp-mux")
 	if candidates {
@@ -130,7 +133,7 @@ func (w *sdpWriter) transport(p answerParams, setup string, candidates bool) {
 }
 
 // buildAnswer writes an ICE-lite, DTLS passive answer that receives one codec per accepted m-section.
-func buildAnswer(o *offer, p answerParams) (string, error) {
+func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 	var bundle []string
 	for _, m := range o.Media {
 		if m.accepted() {
