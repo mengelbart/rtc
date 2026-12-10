@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
+
+	"github.com/mengelbart/webrtc-go/internal/ice"
 )
 
 //go:embed static
@@ -15,20 +18,51 @@ var staticFiles embed.FS
 
 func main() {
 	httpAddr := flag.String("http", "localhost:8080", "HTTP listen address")
+	udpAddr := flag.String("udp", ":50000", "UDP listen address of the ICE mux")
+	nat1to1 := flag.String("nat1to1", "", "comma-separated IPs advertised instead of the host candidate addresses")
+	loopback := flag.Bool("loopback", false, "advertise loopback host candidates")
+	handler := flag.String("handler", "spike", "message handler: spike or log")
+	debug := flag.Bool("debug", false, "log at debug level, including SDP")
 	flag.Parse()
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	fail := func(msg string, err error) {
+		log.Error(msg, "err", err)
+		os.Exit(1)
+	}
 
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
-		log.Error("static files", "err", err)
-		os.Exit(1)
+		fail("static files", err)
 	}
-	h := &logHandler{log: log}
+
+	var h Handler
+	switch *handler {
+	case "log":
+		h = &logHandler{log: log}
+	case "spike":
+		mux, err := ice.ListenUDPMux(*udpAddr, nil)
+		if err != nil {
+			fail("ICE mux", err)
+		}
+		defer mux.Close()
+		log.Info("ICE mux listening", "addr", mux.LocalAddr())
+		cfg := ice.Config{Mux: mux, IncludeLoopback: *loopback}
+		if *nat1to1 != "" {
+			cfg.NAT1To1IPs = strings.Split(*nat1to1, ",")
+		}
+		h = newSpikeHandler(log, cfg)
+	default:
+		log.Error("unknown handler", "handler", *handler)
+		os.Exit(2)
+	}
 
 	log.Info("serving", "url", "http://"+*httpAddr)
 	if err := http.ListenAndServe(*httpAddr, newMux(http.FS(static), h, log)); err != nil {
-		log.Error("http server", "err", err)
-		os.Exit(1)
+		fail("http server", err)
 	}
 }
