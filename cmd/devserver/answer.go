@@ -23,6 +23,7 @@ var preferredCodecs = map[string][]string{
 type offer struct {
 	ICE         ice.Credentials
 	Fingerprint string
+	Setup       string
 	Media       []offerMedia
 }
 
@@ -51,6 +52,7 @@ func parseOffer(raw string) (*offer, error) {
 	o.ICE.Ufrag, _ = s.Attribute("ice-ufrag")
 	o.ICE.Pwd, _ = s.Attribute("ice-pwd")
 	o.Fingerprint, _ = s.Attribute("fingerprint")
+	o.Setup, _ = s.Attribute("setup")
 
 	for _, md := range s.MediaDescriptions {
 		m := offerMedia{
@@ -70,6 +72,8 @@ func parseOffer(raw string) (*offer, error) {
 				o.ICE.Pwd = a.Value
 			case "fingerprint":
 				o.Fingerprint = a.Value
+			case "setup":
+				o.Setup = a.Value
 			case "sendrecv", "sendonly", "recvonly", "inactive":
 				m.Direction = a.Key
 			case "rtpmap", "fmtp":
@@ -94,6 +98,12 @@ func parseOffer(raw string) (*offer, error) {
 	}
 	if o.ICE.Ufrag == "" || o.ICE.Pwd == "" {
 		return nil, errors.New("offer has no ICE credentials")
+	}
+	if o.Fingerprint == "" {
+		return nil, errors.New("offer has no fingerprint")
+	}
+	if o.Setup != "actpass" && o.Setup != "active" {
+		return nil, fmt.Errorf("offer has a=setup:%s, the server only supports passive", o.Setup)
 	}
 	if len(o.Media) == 0 {
 		return nil, errors.New("offer has no media")

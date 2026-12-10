@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
 	"io"
 	"log/slog"
 	"net"
@@ -9,9 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mengelbart/webrtc-go/internal/demux"
+	idtls "github.com/mengelbart/webrtc-go/internal/dtls"
 	"github.com/mengelbart/webrtc-go/internal/ice"
+	"github.com/pion/dtls/v4"
+	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
+	"github.com/pion/dtls/v4/pkg/crypto/selfsign"
 	pice "github.com/pion/ice/v5"
+	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
+	"github.com/pion/srtp/v3"
 )
 
 type fakePeer struct {
@@ -115,7 +124,11 @@ func newTestSpikeHandler(t *testing.T) *spikeHandler {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mux.Close() })
-	return newSpikeHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), ice.Config{Mux: mux, IncludeLoopback: true})
+	cert, err := idtls.GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newSpikeHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), ice.Config{Mux: mux, IncludeLoopback: true}, cert)
 }
 
 // publish sends the client's offer to h and returns the answer.
@@ -152,4 +165,84 @@ func TestSpikeICE(t *testing.T) {
 		t.Fatalf("answer is not ice-lite:\n%s", answer)
 	}
 	client.dial(t, answer)
+}
+
+func TestSpikeMedia(t *testing.T) {
+	h := newTestSpikeHandler(t)
+	got := make(chan rtp.Header, 16)
+	h.onRTP = func(hdr *rtp.Header, _ int) {
+		select {
+		case got <- *hdr:
+		default:
+		}
+	}
+	p := &fakePeer{msgs: make(chan Message, 4)}
+	defer h.Disconnect(p)
+
+	cert, err := selfsign.GenerateSelfSigned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := fingerprint.Fingerprint(leaf, crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := newTestClient(t)
+	answer := publish(t, h, p, client.offer(t, "sha-256 "+fp), client)
+	if !strings.Contains(answer, "a=fingerprint:"+h.cert.Fingerprint()+"\r\n") {
+		t.Fatalf("answer lacks server fingerprint:\n%s", answer)
+	}
+	conn := client.dial(t, answer)
+
+	dm := demux.New(conn, demux.KindDTLS, demux.KindRTP, demux.KindRTCP)
+	defer dm.Close()
+	ep := dm.Endpoint(demux.KindDTLS)
+	dc, err := dtls.Client(ep, ep.RemoteAddr(),
+		dtls.WithCertificates(cert),
+		dtls.WithSRTPProtectionProfiles(dtls.SRTP_AEAD_AES_128_GCM, dtls.SRTP_AES128_CM_HMAC_SHA1_80),
+		dtls.WithInsecureSkipVerify(true),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := dc.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	profile, _ := dc.SelectedSRTPProtectionProfile()
+	state, _ := dc.ConnectionState()
+	cfg := &srtp.Config{Profile: srtp.ProtectionProfile(profile)}
+	if err := cfg.ExtractSessionKeysFromDTLS(&state, true); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := srtp.NewSessionSRTP(dm.Endpoint(demux.KindRTP), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	w, err := sess.OpenWriteStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seq := uint16(100); seq < 105; seq++ {
+		hdr := &rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: seq, Timestamp: 9000, SSRC: 0x1234}
+		if _, err := w.WriteRTP(hdr, make([]byte, 200)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case hdr := <-got:
+		if hdr.SSRC != 0x1234 || hdr.PayloadType != 96 || hdr.SequenceNumber != 100 {
+			t.Fatalf("got header %+v", hdr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server decrypted no RTP")
+	}
 }
