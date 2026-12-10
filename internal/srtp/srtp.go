@@ -9,7 +9,9 @@ import (
 )
 
 // KeyingMaterialExporter exports keying material from a DTLS association.
-type KeyingMaterialExporter = srtp.KeyingMaterialExporter
+type KeyingMaterialExporter interface {
+	ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error)
+}
 
 // replayWindow is the replay protection window for inbound SRTP and SRTCP.
 const replayWindow = 64

@@ -8,13 +8,14 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 
+	"github.com/mengelbart/webrtc-go/internal/pionlog"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
 	"github.com/pion/dtls/v4/pkg/crypto/selfsign"
-	"github.com/pion/logging"
 )
 
 // Certificate is the local DTLS certificate.
@@ -54,8 +55,8 @@ type Session interface {
 	Close() error
 }
 
-// SRTPProtectionProfiles are offered in order of preference.
-var SRTPProtectionProfiles = []dtls.SRTPProtectionProfile{
+// srtpProtectionProfiles are offered in order of preference.
+var srtpProtectionProfiles = []dtls.SRTPProtectionProfile{
 	dtls.SRTP_AEAD_AES_256_GCM,
 	dtls.SRTP_AEAD_AES_128_GCM,
 	dtls.SRTP_AES128_CM_HMAC_SHA1_80,
@@ -67,7 +68,8 @@ type Config struct {
 	// RemoteFingerprints are the peer's SDP fingerprint values, e.g. "sha-256 AB:CD:...".
 	// The peer certificate must match one of them, unsupported hash functions are skipped.
 	RemoteFingerprints []string
-	LoggerFactory      logging.LoggerFactory
+	// Logger receives Pion log output. A nil Logger uses slog.Default.
+	Logger *slog.Logger
 }
 
 // Accept runs the server side of a DTLS handshake over conn and returns once it completes.
@@ -81,16 +83,14 @@ func Accept(ctx context.Context, conn net.Conn, cfg Config) (Session, error) {
 	}
 	opts := []dtls.ServerOption{
 		dtls.WithCertificates(cfg.Certificate.tls),
-		dtls.WithSRTPProtectionProfiles(SRTPProtectionProfiles...),
+		dtls.WithSRTPProtectionProfiles(srtpProtectionProfiles...),
 		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
 		dtls.WithClientAuth(dtls.RequireAnyClientCert),
 		dtls.WithVerifyPeerCertificate(func(raw [][]byte, _ [][]*x509.Certificate) error {
 			return verifyFingerprint(raw, want)
 		}),
 	}
-	if cfg.LoggerFactory != nil {
-		opts = append(opts, dtls.WithLoggerFactory(cfg.LoggerFactory))
-	}
+	opts = append(opts, dtls.WithLoggerFactory(pionlog.Factory(cfg.Logger)))
 	pc := &packetConn{Conn: conn, raddr: conn.RemoteAddr()}
 	c, err := dtls.Server(pc, pc.raddr, opts...)
 	if err != nil {

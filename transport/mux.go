@@ -7,7 +7,6 @@ import (
 
 	"github.com/mengelbart/webrtc-go/internal/dtls"
 	"github.com/mengelbart/webrtc-go/internal/ice"
-	"github.com/mengelbart/webrtc-go/internal/pionlog"
 )
 
 // MuxConfig configures a Mux.
@@ -24,7 +23,7 @@ type Mux struct {
 
 // NewMux creates a mux on conn. Closing the mux closes conn.
 func NewMux(conn net.PacketConn, cfg MuxConfig) (*Mux, error) {
-	m, err := ice.NewUDPMux(conn, pionlog.Factory(cfg.Logger))
+	m, err := ice.NewUDPMux(conn, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +32,7 @@ func NewMux(conn net.PacketConn, cfg MuxConfig) (*Mux, error) {
 
 // ListenMux opens a UDP socket on addr and creates a mux on it.
 func ListenMux(addr string, cfg MuxConfig) (*Mux, error) {
-	m, err := ice.ListenUDPMux(addr, pionlog.Factory(cfg.Logger))
+	m, err := ice.ListenUDPMux(addr, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}
