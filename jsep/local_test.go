@@ -132,6 +132,10 @@ func TestFixtureAnswers(t *testing.T) {
 				if len(s.Codecs) == 0 {
 					t.Errorf("mid %s: no codec matched", s.Mid)
 				}
+				// Offers that signal their SSRCs (pion) may omit the mid extension.
+				if o, _ := offer.Section(s.Mid); o != nil && len(o.SSRCs) > 0 {
+					continue
+				}
 				if _, ok := s.HeaderExtensionID(ExtMid); !ok {
 					t.Errorf("mid %s: no mid extension", s.Mid)
 				}

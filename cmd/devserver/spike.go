@@ -325,6 +325,7 @@ func (c *client) lookup(hdr *rtp.Header) (stream, bool) {
 	}
 	mid, rid := ext(c.midExtID), ext(c.ridExtID)
 	s, known := c.streams[hdr.SSRC]
+	prevRID := s.rid
 	if mid != "" {
 		for _, t := range c.tracks {
 			if t.mid == mid {
@@ -344,7 +345,7 @@ func (c *client) lookup(hdr *rtp.Header) (stream, bool) {
 	}
 	c.streams[hdr.SSRC] = s
 	delete(c.unknown, hdr.SSRC)
-	if !known || s.rid == rid {
+	if !known || s.rid != prevRID {
 		c.log.Info("RTP stream", "ssrc", hdr.SSRC, "mid", s.track.mid, "kind", s.track.kind, "rid", s.rid)
 	}
 	if s.rid == s.track.forwardRID {

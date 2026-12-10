@@ -9,6 +9,10 @@ real offers from the named browser versions (attribute order, codec lists, paylo
 ids, rid and simulcast lines, ssrc groups), with made-up credentials, fingerprints and SSRCs.
 Replace them with real captures from the devserver download link (#3) and keep the file names.
 
+The `pion-4-*` files are recorded from a real pion/webrtc client. Regenerate them with
+`UPDATE_FIXTURES=1 go test ./cmd/devserver -run TestPionFixtures`. Files in `answers/` are answers
+checked by the same test and are not run through `jsep` as offers.
+
 Files are stored with CRLF line endings, as browsers produce them.
 
 | File | Contents |
@@ -19,6 +23,10 @@ Files are stored with CRLF line endings, as browsers produce them.
 | `firefox-133-audio-video.sdp` | `addTrack` audio and video, session-level fingerprint, extmap directions |
 | `firefox-133-simulcast.sdp` | Sendonly audio and video with rids `q`, `h`, `f` and `a=simulcast` |
 | `safari-18-audio-video.sdp` | `addTrack` audio and video, H.264 first, H.265 offered |
+| `pion-4-audio-video.sdp` | pion/webrtc v4 publisher offer, opus and VP8 with RTX, trickle (no candidates), audio without mid extension |
+| `pion-4-simulcast.sdp` | pion/webrtc v4 offer with rids `q`, `h`, `f`, `a=simulcast` and per-layer `a=ssrc` lines |
+| `answers/pion-4-subscribe.sdp` | pion/webrtc v4 answer to the devserver's subscribe offer (`setup:active`) |
+| `invalid/pion-4-lite-passive-answer.sdp` | Default pion/webrtc answer to an ICE-lite offer: `setup:passive` |
 | `invalid/no-bundle.sdp` | No `a=group:BUNDLE` |
 | `invalid/bundle-incomplete.sdp` | Video section outside the BUNDLE group |
 | `invalid/no-rtcp-mux.sdp` | No `a=rtcp-mux` |
