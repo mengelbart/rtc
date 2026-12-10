@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/webrtc-go/jsep"
+	"github.com/mengelbart/webrtc-go/media/feedback"
 	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -17,6 +18,10 @@ const (
 	rtpLogInterval = time.Second
 	// pliSenderSSRC is the sender SSRC of keyframe requests the server originates.
 	pliSenderSSRC = 1
+	// feedbackSenderSSRC is the sender SSRC of transport-cc reports.
+	feedbackSenderSSRC = 2
+	// feedbackPollInterval is how often the recorder is asked for due reports.
+	feedbackPollInterval = 10 * time.Millisecond
 )
 
 // spikeHandler answers publish offers with an ICE-lite, DTLS passive transport on the shared mux,
@@ -107,6 +112,9 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 		return err
 	}
 	c.pub = pub
+	if c.fb != nil {
+		go c.feedbackLoop(pub)
+	}
 
 	sub, err := c.newConnection("subscribe")
 	if err != nil {
@@ -181,6 +189,9 @@ type client struct {
 	pub, sub *connection
 	// subOffer is the description the subscriber offer was written from.
 	subOffer jsep.Local
+	// fbMu guards fb, which records publisher packets and is polled from feedbackLoop.
+	fbMu sync.Mutex
+	fb   *feedback.Recorder
 	// rtpLog rate-limits the per-SSRC RTP log, only used by onPubRTP.
 	rtpLog map[uint32]*rtpLogState
 
@@ -205,6 +216,9 @@ func newClient(h *spikeHandler, log *slog.Logger, o *offer) *client {
 		}
 		if c.repairedExtID == 0 {
 			c.repairedExtID = m.RepairedRIDExtID
+		}
+		if c.fb == nil && m.TransportCCExtID != 0 {
+			c.fb, _ = feedback.New(feedback.Config{ExtensionID: uint8(m.TransportCCExtID), SenderSSRC: feedbackSenderSSRC})
 		}
 		t := newTrack(m)
 		if t == nil {
@@ -358,6 +372,7 @@ func (c *client) onPubRTP(p transport.Packet) {
 	if c.h.onRTP != nil {
 		c.h.onRTP(hdr, len(pkt))
 	}
+	c.recordFeedback(p)
 	c.logRTP(hdr, p)
 	s, ok := c.lookup(hdr)
 	if !ok || s.rid != s.track.forwardRID || hdr.PayloadType != s.track.pubPT {
@@ -381,6 +396,45 @@ func (c *client) onPubRTP(p transport.Packet) {
 	}
 	if _, err := c.sub.t.WriteRTP(b, transport.ECNNotECT); err != nil {
 		c.log.Debug("forward RTP", "err", err)
+	}
+}
+
+// recordFeedback hands a publisher packet to the transport-cc recorder.
+func (c *client) recordFeedback(p transport.Packet) {
+	if c.fb == nil {
+		return
+	}
+	c.fbMu.Lock()
+	defer c.fbMu.Unlock()
+	if err := c.fb.Record(p.Data, p.Received, uint8(p.ECN)); err != nil && !errors.Is(err, feedback.ErrNoExtension) {
+		c.log.Debug("record feedback", "err", err)
+	}
+}
+
+// feedbackLoop writes the due transport-cc reports to the publisher until its transport closes.
+func (c *client) feedbackLoop(pub *connection) {
+	tick := time.NewTicker(feedbackPollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-pub.closed:
+			return
+		case now := <-tick.C:
+			c.fbMu.Lock()
+			pkts := c.fb.Poll(now)
+			c.fbMu.Unlock()
+			if len(pkts) == 0 {
+				continue
+			}
+			b, err := rtcp.Marshal(pkts)
+			if err != nil {
+				c.log.Debug("marshal feedback", "err", err)
+				continue
+			}
+			if err := pub.t.WriteRTCP(b); err != nil {
+				c.log.Debug("write feedback", "err", err)
+			}
+		}
 	}
 }
 

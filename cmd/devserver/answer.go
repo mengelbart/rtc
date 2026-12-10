@@ -17,7 +17,7 @@ var preferredCodecs = map[jsep.Kind][]string{
 }
 
 // answerExtensions are the header extensions the publish answer accepts.
-var answerExtensions = []jsep.HeaderExtension{{URI: jsep.ExtMid}, {URI: jsep.ExtRID}, {URI: jsep.ExtRepairedRID}}
+var answerExtensions = []jsep.HeaderExtension{{URI: jsep.ExtMid}, {URI: jsep.ExtRID}, {URI: jsep.ExtRepairedRID}, {URI: jsep.ExtTransportCC}}
 
 // offer holds the parts of a publish offer the spike answer needs.
 type offer struct {
@@ -31,8 +31,8 @@ type offerMedia struct {
 	*jsep.Section
 	// Codec is nil when no preferred codec is offered.
 	Codec *jsep.Codec
-	// Extension ids offered for mid, rid and repaired rid, zero when absent.
-	MidExtID, RIDExtID, RepairedRIDExtID int
+	// Extension ids offered for mid, rid, repaired rid and transport-cc, zero when absent.
+	MidExtID, RIDExtID, RepairedRIDExtID, TransportCCExtID int
 }
 
 // parseOffer parses a browser offer and checks it against the default rules.
@@ -53,6 +53,7 @@ func parseOffer(raw string) (*offer, error) {
 		om.MidExtID, _ = s.HeaderExtensionID(jsep.ExtMid)
 		om.RIDExtID, _ = s.HeaderExtensionID(jsep.ExtRID)
 		om.RepairedRIDExtID, _ = s.HeaderExtensionID(jsep.ExtRepairedRID)
+		om.TransportCCExtID, _ = s.HeaderExtensionID(jsep.ExtTransportCC)
 		om.Codec = pickCodec(s)
 		o.Media = append(o.Media, om)
 	}
@@ -92,8 +93,10 @@ func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 		}
 		c := *m.Codec
 		c.Feedback = nil
-		if slices.Contains(m.Codec.Feedback, jsep.FeedbackPLI) {
-			c.Feedback = []string{jsep.FeedbackPLI}
+		for _, fb := range []string{jsep.FeedbackTransportCC, jsep.FeedbackPLI} {
+			if slices.Contains(m.Codec.Feedback, fb) && (fb != jsep.FeedbackTransportCC || m.TransportCCExtID != 0) {
+				c.Feedback = append(c.Feedback, fb)
+			}
 		}
 		am := jsep.Media{
 			Mid:              m.Mid,
