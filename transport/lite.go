@@ -15,7 +15,6 @@ import (
 	"github.com/mengelbart/webrtc-go/internal/demux"
 	"github.com/mengelbart/webrtc-go/internal/dtls"
 	"github.com/mengelbart/webrtc-go/internal/ice"
-	"github.com/mengelbart/webrtc-go/internal/pionlog"
 	"github.com/mengelbart/webrtc-go/internal/srtp"
 )
 
@@ -70,7 +69,7 @@ func New(cfg Config) (Transport, error) {
 	iceCfg := ice.Config{
 		Mux:             cfg.Mux.m,
 		IncludeLoopback: cfg.IncludeLoopback,
-		LoggerFactory:   pionlog.Factory(log),
+		Logger:          log,
 	}
 	for _, a := range cfg.PublicAddrs {
 		iceCfg.NAT1To1IPs = append(iceCfg.NAT1To1IPs, a.String())
@@ -352,7 +351,7 @@ func (t *liteTransport) run(remoteFingerprints []string) {
 	d, err := dtls.Accept(ctx, dm.Endpoint(demux.KindDTLS), dtls.Config{
 		Certificate:        t.cert.c,
 		RemoteFingerprints: remoteFingerprints,
-		LoggerFactory:      pionlog.Factory(t.log),
+		Logger:             t.log,
 	})
 	if err != nil {
 		t.fail("DTLS", err)

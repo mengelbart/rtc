@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mengelbart/webrtc-go/internal/pionlog"
 	"github.com/pion/ice/v5"
-	"github.com/pion/logging"
 )
 
 // State is the ICE connection state.
@@ -57,12 +58,10 @@ type UDPMux struct {
 }
 
 // NewUDPMux creates a mux on conn. Closing the mux closes conn.
-func NewUDPMux(conn net.PacketConn, lf logging.LoggerFactory) (*UDPMux, error) {
-	if lf == nil {
-		lf = logging.NewDefaultLoggerFactory()
-	}
+// A nil log uses slog.Default.
+func NewUDPMux(conn net.PacketConn, log *slog.Logger) (*UDPMux, error) {
 	mux, err := ice.NewUDPMuxDefault(ice.UDPMuxParams{
-		Logger:  lf.NewLogger("ice-mux"),
+		Logger:  pionlog.Factory(log).NewLogger("ice-mux"),
 		UDPConn: conn,
 	})
 	if err != nil {
@@ -72,12 +71,12 @@ func NewUDPMux(conn net.PacketConn, lf logging.LoggerFactory) (*UDPMux, error) {
 }
 
 // ListenUDPMux opens a UDP socket on addr and creates a mux on it.
-func ListenUDPMux(addr string, lf logging.LoggerFactory) (*UDPMux, error) {
+func ListenUDPMux(addr string, log *slog.Logger) (*UDPMux, error) {
 	conn, err := net.ListenPacket("udp", addr)
 	if err != nil {
 		return nil, err
 	}
-	m, err := NewUDPMux(conn, lf)
+	m, err := NewUDPMux(conn, log)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -98,7 +97,8 @@ type Config struct {
 	NAT1To1IPs []string
 	// IncludeLoopback advertises loopback host candidates.
 	IncludeLoopback bool
-	LoggerFactory   logging.LoggerFactory
+	// Logger receives Pion log output. A nil Logger uses slog.Default.
+	Logger *slog.Logger
 }
 
 // gatherTimeout bounds host candidate gathering on the mux.
@@ -133,9 +133,7 @@ func NewLite(cfg Config) (Transport, error) {
 	if cfg.IncludeLoopback {
 		opts = append(opts, ice.WithIncludeLoopback())
 	}
-	if cfg.LoggerFactory != nil {
-		opts = append(opts, ice.WithLoggerFactory(cfg.LoggerFactory))
-	}
+	opts = append(opts, ice.WithLoggerFactory(pionlog.Factory(cfg.Logger)))
 	agent, err := ice.NewAgent(opts...)
 	if err != nil {
 		return nil, err
