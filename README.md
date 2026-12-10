@@ -7,9 +7,11 @@ Work is tracked in GitHub issues. Each issue states its dependencies and accepta
 ## Goals
 
 - Browsers (Chrome, Safari, Firefox) publish and subscribe over WebRTC.
+- Non-browser clients (full-ICE `pion/webrtc`) work against the same server, for research clients and simulations.
 - A small Go API built around tracks, publishers and subscribers, with no transceivers or generic offer/answer.
 - Simulcast (and later SVC) with server-side layer selection.
-- Congestion control and RTCP feedback good enough for production.
+- Congestion control and RTCP feedback good enough for production, with pluggable per-session controllers.
+- Embeddable as the WebRTC layer of a larger system: application-sourced tracks, RTP taps and caller-supplied sockets.
 
 ## Non-goals (v1)
 
@@ -17,6 +19,7 @@ Work is tracked in GitHub issues. Each issue states its dependencies and accepta
 - Server-initiated renegotiation on the publisher connection.
 - Non-bundled SDP, legacy `a=ssrc`-only browsers, plan-b.
 - Rewriting ICE, DTLS, SRTP or SCTP.
+- Speaking non-WebRTC protocols (MoQ etc.). Bridges live in the application.
 
 Review this list at each phase gate to avoid scope creep.
 
@@ -26,9 +29,12 @@ Review this list at each phase gate to avoid scope creep.
 | --- | --- | --- |
 | Transport libraries | Compose `pion/ice`, `dtls`, `srtp`, `sctp`, `sdp`, `interceptor` directly | Keep `pion/webrtc` internally behind our API |
 | Connections per client | Two: publisher (client offers), subscriber (server offers) | One connection with renegotiation |
-| ICE role | Server is ICE-lite, DTLS server (passive) | Full ICE agent on the server |
+| ICE role | Server is ICE-lite, DTLS server (passive). Clients are full ICE (browsers or `pion/webrtc`) | Full ICE agent on the server |
 | Signaling | Our own protocol (WebSocket or similar), WHIP/WHEP optional later | WHIP/WHEP only |
 | Codecs v1 | VP8, H.264, Opus | Add VP9/AV1 SVC later |
+| Congestion control | Per-session controller from [`mengelbart/cca`](https://github.com/mengelbart/cca) (`cca/pion`), selected by name from `cca/registry` | Static `interceptor` GCC/TWCC chain |
+| CC feedback | transport-cc first, CCFB (RFC 8888, carries ECN) added next to it later | transport-cc only |
+| Sockets | Engine accepts a caller-supplied `net.PacketConn` for the UDP mux, or opens its own | Engine always opens its own sockets |
 
 Open questions: target scale (rooms and subscribers per node), deployment network (public IPs, TURN), and whether H.264 is required for Safari reach.
 
@@ -37,6 +43,7 @@ Open questions: target scale (rooms and subscribers per node), deployment networ
 ```
 ┌──────────────────────────────────────────────┐
 │ Application (rooms, auth, signaling server)  │
+│  e.g. mrtp: MoQ relay, protocol bridges      │
 ├──────────────────────────────────────────────┤
 │ Session layer (this repo)                    │
 │  publisher/subscriber API, SDP negotiation,  │
@@ -49,15 +56,27 @@ Open questions: target scale (rooms and subscribers per node), deployment networ
 
 The session layer is the only new code. It owns negotiation and RTP forwarding and delegates every wire protocol to Pion. Each Pion library is wrapped behind a small internal interface and its version is pinned.
 
+The application owns rooms, auth, the signaling transport and anything that is not WebRTC. [mrtp](https://github.com/mengelbart/mrtp) v2 is the first such application: a MoQ and WebRTC relay that uses this repo as its WebRTC layer. WebRTC-to-WebRTC forwarding (SSRC, sequence and timestamp rewriting, simulcast layer switching, PLI) stays entirely inside this repo. Bridging to other protocols uses two hooks:
+
+- **Application-sourced tracks:** the application creates a `PublishedTrack` and writes RTP into it (like Pion's `TrackLocalStaticRTP`). Subscribers subscribe to it like any client-published track. Keyframe requests that would go out as PLI to a publisher are delivered to the application through a callback instead.
+- **RTP tap:** `PublishedTrack.OnRTP` sees every packet of a published track before per-subscriber rewriting.
+
+### Congestion control
+
+Each subscriber transport gets its own interceptor chain, built by a factory when the session is created. The default chain uses a `cca/pion` `Controller`, which replaces Pion's TWCC header extension interceptor and pacer: it queues outgoing RTP, assigns transport-wide sequence numbers in send order and paces all of the transport's packets per the controller's window and pacing rate. Controllers come from `cca/registry` by name (Copa and GCC today, NADA and SCReAM later). The session layer must therefore not hardwire its own TWCC sender or pacer.
+
+The controller's pacing rate (bit/s) is the bandwidth estimate that drives the `LayerPolicy` of the session's subscriptions.
+
 ## Restricted negotiation for browsers
 
-Browsers always speak JSEP and SDP, so the server parses and generates it, but accepts only a narrow subset and rejects the rest with a clear error.
+Browsers always speak JSEP and SDP, so the server parses and generates it, but accepts only a narrow subset and rejects the rest with a clear error. The same rules apply to non-browser clients.
 
 **Rules the server enforces**
 
 - One BUNDLE group, rtcp-mux required, `a=setup:passive` on the server side.
-- Server is ICE-lite and sends host and optional TURN/NAT-mapped candidates. Browsers do the connectivity checks.
+- Server is ICE-lite and sends host and optional TURN/NAT-mapped candidates. Clients do the connectivity checks.
 - Fixed codec list and payload types chosen by us, with RTX/NACK, transport-wide CC and a small set of header extensions (mid, rid, repaired-rid, abs-send-time or transport-cc).
+- Feedback mechanisms are a list, not a single choice, so `a=rtcp-fb` for CCFB (RFC 8888) can be offered next to `transport-cc` later.
 - Simulcast via RID and `a=simulcast` on the publisher. No plan-b, no legacy SSRC-only simulcast.
 
 **Two connections per client**
@@ -92,13 +111,30 @@ type Engine struct{ /* ... */ }
 func New(cfg Config) (*Engine, error)
 
 type Config struct {
-    ICE          ICEConfig       // ice-lite, UDP mux port, public IPs, TURN
-    Codecs       []Codec         // fixed list and payload types
-    Interceptors InterceptorSet  // NACK, TWCC, GCC, stats
+    ICE          ICEConfig          // ice-lite, UDP mux, public IPs, TURN
+    Codecs       []Codec            // fixed list and payload types
+    Interceptors InterceptorFactory // per-transport chain: NACK, CC, stats
     Logger       Logger
 }
 
-// Session = one browser client. Holds a publisher and a subscriber transport.
+type ICEConfig struct {
+    PacketConn net.PacketConn // optional, used for the UDP mux instead of opening sockets
+    // port, public IPs, TURN ...
+}
+
+// InterceptorFactory builds a fresh interceptor chain for one transport of a session.
+type InterceptorFactory func(session string, t TransportKind) (Interceptors, error)
+
+type Interceptors struct {
+    Registry  *interceptor.Registry
+    Estimator BandwidthEstimator // optional, feeds the LayerPolicy
+}
+
+type BandwidthEstimator interface {
+    PacingRate() int // bit/s, e.g. a cca/pion Controller
+}
+
+// Session = one client. Holds a publisher and a subscriber transport.
 type Session struct{ /* ... */ }
 
 func (e *Engine) NewSession(id string) *Session
@@ -120,7 +156,12 @@ func (s *Session) Unsubscribe(sub *Subscription) error
 
 type PublishedTrack struct{ /* ... */ }
 func (t *PublishedTrack) Layers() []Layer                 // simulcast / SVC
-func (t *PublishedTrack) OnRTP(func(Layer, *rtp.Packet))  // tap for recording
+func (t *PublishedTrack) OnRTP(func(Layer, *rtp.Packet))  // tap, before per-subscriber rewriting
+
+// Application-sourced tracks, e.g. media bridged from MoQ.
+func (e *Engine) NewPublishedTrack(cfg TrackConfig) (*PublishedTrack, error)
+func (t *PublishedTrack) WriteRTP(l Layer, p *rtp.Packet) error
+func (t *PublishedTrack) OnKeyframeRequest(func(Layer)) // replaces PLI to a publisher
 
 type Subscription struct{ /* ... */ }
 func (s *Subscription) SetLayer(l LayerSelector)  // pin, auto, or pause
@@ -128,24 +169,29 @@ func (s *Subscription) Stats() SubStats
 ```
 
 - Signaling-agnostic: methods take and return SDP strings and candidates, so WebSocket, HTTP (WHIP/WHEP-style) or gRPC all work.
-- Forwarding is internal. `OnRTP` is an optional tap for recording and analysis.
-- Layer selection is a replaceable policy object, driven by bandwidth estimates and subscriber requests.
-- Unit-testable without a network by running two `Session`s against a fake transport.
+- Forwarding is internal. `OnRTP` is an optional tap for recording, analysis and bridging.
+- Layer selection is a replaceable policy object, driven by the subscriber transport's `BandwidthEstimator` and subscriber requests.
+- Unit-testable without a network by running two `Session`s against a fake transport, or over a simulated network via `ICEConfig.PacketConn`.
 
 ## Roadmap
 
-A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari).
+A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari). From phase 3 on, the gate also requires a full-ICE `pion/webrtc` client.
 
 1. **Spike:** UDP mux plus ICE-lite, DTLS passive, SRTP keyed from the DTLS handshake, one RTP track echoed back.
 2. **Negotiation:** SDP subset parser and generator, publisher answer, server-offered subscriber connection, trickle candidates.
-3. **Forwarding:** per-subscriber SSRC, sequence and timestamp rewriting, RID-based simulcast, keyframe requests, interceptor chain.
-4. **Hardening:** ICE restart, connection state machine, stats, congestion-control tuning, load and soak tests, API cleanup.
+3. **Forwarding:** per-subscriber SSRC, sequence and timestamp rewriting, RID-based simulcast, keyframe requests, interceptor chain. Also what mrtp v2 needs to integrate WebRTC:
+   - per-session interceptor factory with a `cca/pion` controller, its pacing rate driving the `LayerPolicy`
+   - caller-supplied `net.PacketConn` for the UDP mux, tested over [`mengelbart/netsim`](https://github.com/mengelbart/netsim)
+   - tested interop with a full-ICE `pion/webrtc` client
+4. **Application media:** application-sourced `PublishedTrack` with `WriteRTP` and keyframe-request callback, `OnRTP` tap before rewriting. Needed for mrtp's MoQ bridging milestone.
+5. **Hardening:** ICE restart, connection state machine, stats, congestion-control tuning, CCFB (RFC 8888) negotiation once `cca` supports it, load and soak tests, API cleanup.
 
 ## Risks
 
 | Risk | Why it bites | Mitigation |
 | --- | --- | --- |
-| Congestion control and layer switching | Wrong estimates cause freezes or wasted bandwidth | Start from `interceptor`'s TWCC/GCC pieces. Add a simple, conservative layer policy first |
+| Congestion control and layer switching | Wrong estimates cause freezes or wasted bandwidth | Use `cca/pion` controllers behind a factory. Add a simple, conservative layer policy first |
+| `cca/pion` maturity | Send path is done, the TWCC feedback path is not | Track it as a phase 3 dependency. Keep Pion's GCC usable through the same factory as a fallback |
 | Safari and Firefox SDP differences | Simulcast, codec profiles (H.264 especially) and extension support differ | Test all three browsers from phase 2. Keep a corpus of real offers and answers as test fixtures |
 | Keyframe handling when switching layers | Switching without a keyframe shows corruption | Rewrite seq/timestamps per subscriber, request PLI, switch on keyframe boundaries |
 | Renegotiation races | Overlapping offers, rollback, lost candidates | Server-only offers on the subscriber, serialized with a queue |
@@ -157,7 +203,8 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 
 - Real browser offers and answers are recorded as fixtures under `testdata/` and replayed in unit tests of the SDP layer.
 - Chrome, Firefox and Safari smoke tests (headless where possible) cover publish, subscribe and layer switching.
-- Packet-loss and bandwidth-limit tests (network shaping) are added early, since most defects only show under impairment.
+- A full-ICE `pion/webrtc` client runs the same publish and subscribe tests against the ICE-lite server in CI.
+- Packet-loss and bandwidth-limit tests run in-process over `netsim` PacketConns (with ECN), plus network shaping for browser tests. They are added early, since most defects only show under impairment.
 
 ## References
 
@@ -174,5 +221,6 @@ Verify RFC numbers before relying on them.
 | RTCP feedback and retransmission | RFC 4585, RFC 4588 |
 | SCTP data channels in SDP | RFC 8841 |
 | Transport-wide congestion control | transport-cc IETF draft (also in Chrome's source) |
+| RTP congestion control feedback (CCFB) | RFC 8888 |
 
-Design references: Pion examples (simulcast, broadcast/SFU), `pion/webrtc`, LiveKit server.
+Design references: Pion examples (simulcast, broadcast/SFU), `pion/webrtc`, LiveKit server. Related repos: `mengelbart/cca` (congestion controllers), `mengelbart/netsim` (network simulator), `mengelbart/mrtp` (first consumer).
