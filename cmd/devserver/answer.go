@@ -4,145 +4,132 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/mengelbart/webrtc-go/internal/ice"
-	"github.com/pion/sdp/v3"
+	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
 )
 
-const midExtURI = "urn:ietf:params:rtp-hdrext:sdes:mid"
+// Header extension URIs the spike negotiates.
+const (
+	midExtURI         = "urn:ietf:params:rtp-hdrext:sdes:mid"
+	ridExtURI         = "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"
+	repairedRIDExtURI = "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id"
+)
 
 // preferredCodecs lists the codec names the spike accepts per media kind, in order of preference.
-var preferredCodecs = map[string][]string{
-	"audio": {"opus"},
-	"video": {"VP8", "H264", "VP9", "AV1"},
+var preferredCodecs = map[sdpmodel.Kind][]string{
+	sdpmodel.KindAudio: {"opus"},
+	sdpmodel.KindVideo: {"VP8", "H264", "VP9", "AV1"},
 }
 
 // offer holds the parts of a publish offer the spike answer needs.
 type offer struct {
 	ICE         ice.Credentials
 	Fingerprint string
-	Setup       string
-	Media       []offerMedia
+	Media       []*offerMedia
 }
 
 type offerMedia struct {
-	Kind      string
-	Proto     string
-	Mid       string
-	Direction string
+	*sdpmodel.Media
 	// Codec is nil when no preferred codec is offered.
-	Codec    *codec
-	MidExtID int
+	Codec *sdpmodel.Codec
+	// Extension ids offered for mid, rid and repaired rid, zero when absent.
+	MidExtID, RIDExtID, RepairedRIDExtID int
 }
 
-type codec struct {
-	PT     string
-	Rtpmap string
-	Fmtp   string
-}
-
+// parseOffer parses and validates a browser offer.
 func parseOffer(raw string) (*offer, error) {
-	var s sdp.SessionDescription
-	if err := s.UnmarshalString(raw); err != nil {
+	d, err := sdpmodel.Parse([]byte(raw))
+	if err != nil {
 		return nil, fmt.Errorf("parse offer: %w", err)
 	}
-	o := &offer{}
-	o.ICE.Ufrag, _ = s.Attribute("ice-ufrag")
-	o.ICE.Pwd, _ = s.Attribute("ice-pwd")
-	o.Fingerprint, _ = s.Attribute("fingerprint")
-	o.Setup, _ = s.Attribute("setup")
-
-	for _, md := range s.MediaDescriptions {
-		m := offerMedia{
-			Kind:      md.MediaName.Media,
-			Proto:     strings.Join(md.MediaName.Protos, "/"),
-			Direction: "sendrecv",
-		}
-		rtpmaps := map[string]string{}
-		fmtps := map[string]string{}
-		for _, a := range md.Attributes {
-			switch a.Key {
-			case "mid":
-				m.Mid = a.Value
-			case "ice-ufrag":
-				o.ICE.Ufrag = a.Value
-			case "ice-pwd":
-				o.ICE.Pwd = a.Value
-			case "fingerprint":
-				o.Fingerprint = a.Value
-			case "setup":
-				o.Setup = a.Value
-			case "sendrecv", "sendonly", "recvonly", "inactive":
-				m.Direction = a.Key
-			case "rtpmap", "fmtp":
-				pt, rest, ok := strings.Cut(a.Value, " ")
-				if !ok {
-					continue
-				}
-				if a.Key == "rtpmap" {
-					rtpmaps[pt] = rest
-				} else {
-					fmtps[pt] = rest
-				}
-			case "extmap":
-				id, uri, ok := strings.Cut(a.Value, " ")
-				if ok && uri == midExtURI {
-					m.MidExtID, _ = strconv.Atoi(id)
-				}
-			}
-		}
-		m.Codec = pickCodec(m.Kind, md.MediaName.Formats, rtpmaps, fmtps)
-		o.Media = append(o.Media, m)
+	if err := d.Validate(); err != nil {
+		return nil, fmt.Errorf("offer: %w", err)
 	}
-	if o.ICE.Ufrag == "" || o.ICE.Pwd == "" {
-		return nil, errors.New("offer has no ICE credentials")
+	o := &offer{}
+	for _, m := range d.Media {
+		om := &offerMedia{Media: m}
+		om.MidExtID, _ = m.HeaderExtensionID(midExtURI)
+		om.RIDExtID, _ = m.HeaderExtensionID(ridExtURI)
+		om.RepairedRIDExtID, _ = m.HeaderExtensionID(repairedRIDExtURI)
+		om.Codec = pickCodec(m)
+		o.Media = append(o.Media, om)
+		if m.Rejected() || o.Fingerprint != "" {
+			continue
+		}
+		o.ICE = ice.Credentials{Ufrag: m.ICE.Ufrag, Pwd: m.ICE.Pwd}
+		o.Fingerprint = m.Fingerprints[0].Algorithm + " " + m.Fingerprints[0].Value
 	}
 	if o.Fingerprint == "" {
-		return nil, errors.New("offer has no fingerprint")
-	}
-	if o.Setup != "actpass" && o.Setup != "active" {
-		return nil, fmt.Errorf("offer has a=setup:%s, the server only supports passive", o.Setup)
-	}
-	if len(o.Media) == 0 {
-		return nil, errors.New("offer has no media")
+		return nil, errors.New("offer has no active media")
 	}
 	return o, nil
 }
 
-func pickCodec(kind string, formats []string, rtpmaps, fmtps map[string]string) *codec {
-	for _, name := range preferredCodecs[kind] {
-		for _, pt := range formats {
-			encoding, _, _ := strings.Cut(rtpmaps[pt], "/")
-			if strings.EqualFold(encoding, name) {
-				return &codec{PT: pt, Rtpmap: rtpmaps[pt], Fmtp: fmtps[pt]}
+func pickCodec(m *sdpmodel.Media) *sdpmodel.Codec {
+	for _, name := range preferredCodecs[m.Kind] {
+		for i := range m.Codecs {
+			if strings.EqualFold(m.Codecs[i].Name, name) {
+				return &m.Codecs[i]
 			}
 		}
 	}
 	return nil
 }
 
-func (m offerMedia) accepted() bool {
-	return m.Codec != nil && m.Mid != "" && strings.HasSuffix(m.Proto, "SAVPF")
+func (m *offerMedia) accepted() bool {
+	return m.Codec != nil && !m.Rejected() && m.Mid != ""
 }
 
 // answerDirection returns the receive-side direction for an offered direction.
-func answerDirection(offered string) string {
-	if offered == "sendonly" || offered == "sendrecv" {
-		return "recvonly"
+func answerDirection(offered sdpmodel.Direction) sdpmodel.Direction {
+	if offered == sdpmodel.DirectionSendOnly || offered == sdpmodel.DirectionSendRecv {
+		return sdpmodel.DirectionRecvOnly
 	}
-	return "inactive"
+	return sdpmodel.DirectionInactive
 }
 
-// answerParams are the server-side values of an answer.
+// answerParams are the server-side values of an answer or offer.
 type answerParams struct {
 	ICE         ice.Credentials
 	Candidates  []string
 	Fingerprint string
 }
 
-// buildAnswer writes a minimal ICE-lite, DTLS passive answer that receives one codec per accepted m-line.
+// sdpWriter writes CRLF-terminated lines.
+type sdpWriter struct{ strings.Builder }
+
+func (w *sdpWriter) line(format string, args ...any) {
+	fmt.Fprintf(w, format, args...)
+	w.WriteString("\r\n")
+}
+
+func (w *sdpWriter) header(bundle []string) {
+	w.line("v=0")
+	w.line("o=- %d 2 IN IP4 0.0.0.0", rand.Uint64()>>1)
+	w.line("s=-")
+	w.line("t=0 0")
+	w.line("a=group:BUNDLE %s", strings.Join(bundle, " "))
+	w.line("a=ice-lite")
+}
+
+func (w *sdpWriter) transport(p answerParams, setup string, candidates bool) {
+	w.line("a=ice-ufrag:%s", p.ICE.Ufrag)
+	w.line("a=ice-pwd:%s", p.ICE.Pwd)
+	w.line("a=fingerprint:%s", p.Fingerprint)
+	w.line("a=setup:%s", setup)
+	w.line("a=rtcp-mux")
+	if candidates {
+		for _, c := range p.Candidates {
+			w.line("a=candidate:%s", c)
+		}
+		w.line("a=end-of-candidates")
+	}
+}
+
+// buildAnswer writes an ICE-lite, DTLS passive answer that receives one codec per accepted m-section.
 func buildAnswer(o *offer, p answerParams) (string, error) {
 	var bundle []string
 	for _, m := range o.Media {
@@ -154,53 +141,71 @@ func buildAnswer(o *offer, p answerParams) (string, error) {
 		return "", errors.New("offer has no acceptable media")
 	}
 
-	var b strings.Builder
-	line := func(format string, args ...any) {
-		fmt.Fprintf(&b, format, args...)
-		b.WriteString("\r\n")
-	}
-	line("v=0")
-	line("o=- %d 2 IN IP4 0.0.0.0", rand.Uint64()>>1)
-	line("s=-")
-	line("t=0 0")
-	line("a=group:BUNDLE %s", strings.Join(bundle, " "))
-	line("a=ice-lite")
+	var w sdpWriter
+	w.header(bundle)
 	for _, m := range o.Media {
 		if !m.accepted() {
 			format := "0"
-			if m.Proto == "UDP/DTLS/SCTP" {
+			if m.Protocol == "UDP/DTLS/SCTP" {
 				format = "webrtc-datachannel"
 			}
-			line("m=%s 0 %s %s", m.Kind, m.Proto, format)
-			line("c=IN IP4 0.0.0.0")
+			w.line("m=%s 0 %s %s", m.Kind, m.Protocol, format)
+			w.line("c=IN IP4 0.0.0.0")
 			if m.Mid != "" {
-				line("a=mid:%s", m.Mid)
+				w.line("a=mid:%s", m.Mid)
 			}
-			line("a=inactive")
+			w.line("a=inactive")
 			continue
 		}
-		line("m=%s 9 %s %s", m.Kind, m.Proto, m.Codec.PT)
-		line("c=IN IP4 0.0.0.0")
-		line("a=mid:%s", m.Mid)
-		line("a=ice-ufrag:%s", p.ICE.Ufrag)
-		line("a=ice-pwd:%s", p.ICE.Pwd)
-		line("a=fingerprint:%s", p.Fingerprint)
-		line("a=setup:passive")
-		line("a=rtcp-mux")
-		line("a=%s", answerDirection(m.Direction))
-		if m.MidExtID > 0 {
-			line("a=extmap:%d %s", m.MidExtID, midExtURI)
-		}
-		line("a=rtpmap:%s %s", m.Codec.PT, m.Codec.Rtpmap)
-		if m.Codec.Fmtp != "" {
-			line("a=fmtp:%s %s", m.Codec.PT, m.Codec.Fmtp)
-		}
-		if m.Mid == bundle[0] {
-			for _, c := range p.Candidates {
-				line("a=candidate:%s", c)
+		c := m.Codec
+		w.line("m=%s 9 %s %d", m.Kind, m.Protocol, c.PayloadType)
+		w.line("c=IN IP4 0.0.0.0")
+		w.line("a=mid:%s", m.Mid)
+		w.transport(p, "passive", m.Mid == bundle[0])
+		w.line("a=%s", answerDirection(m.Direction))
+		for _, e := range m.HeaderExtensions {
+			switch e.URI {
+			case midExtURI, ridExtURI, repairedRIDExtURI:
+				w.line("a=extmap:%d %s", e.ID, e.URI)
 			}
-			line("a=end-of-candidates")
 		}
+		w.line("a=rtpmap:%d %s", c.PayloadType, rtpmapValue(c))
+		if c.Fmtp != "" {
+			w.line("a=fmtp:%d %s", c.PayloadType, c.Fmtp)
+		}
+		if slices.Contains(c.Feedback, "nack pli") {
+			w.line("a=rtcp-fb:%d nack pli", c.PayloadType)
+		}
+		writeRecvSimulcast(&w, m.Media)
 	}
-	return b.String(), nil
+	return w.String(), nil
+}
+
+// writeRecvSimulcast mirrors the offered send-side simulcast as receive-side rids.
+func writeRecvSimulcast(w *sdpWriter, m *sdpmodel.Media) {
+	if m.Simulcast == nil || len(m.Simulcast.Send) == 0 {
+		return
+	}
+	var streams []string
+	for _, alts := range m.Simulcast.Send {
+		var ids []string
+		for _, s := range alts {
+			w.line("a=rid:%s recv", s.RID)
+			id := s.RID
+			if s.Paused {
+				id = "~" + id
+			}
+			ids = append(ids, id)
+		}
+		streams = append(streams, strings.Join(ids, ","))
+	}
+	w.line("a=simulcast:recv %s", strings.Join(streams, ";"))
+}
+
+func rtpmapValue(c *sdpmodel.Codec) string {
+	s := fmt.Sprintf("%s/%d", c.Name, c.ClockRate)
+	if c.Channels > 0 {
+		s += fmt.Sprintf("/%d", c.Channels)
+	}
+	return s
 }
