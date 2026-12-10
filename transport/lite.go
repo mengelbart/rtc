@@ -108,7 +108,7 @@ type pendingPacket struct {
 
 type liteTransport struct {
 	log    *slog.Logger
-	ice    ice.Transport
+	ice    *ice.Lite
 	cert   *Certificate
 	local  Parameters
 	ctx    context.Context
@@ -123,7 +123,7 @@ type liteTransport struct {
 	// tx, conn, dtls and dm are set once the connection is up.
 	tx      *srtp.Context
 	conn    net.Conn
-	dtls    dtls.Session
+	dtls    *dtls.Session
 	dm      *demux.Demux
 	onState func(State)
 	onRTP   func(Packet)

@@ -44,17 +44,6 @@ func GenerateCertificate() (*Certificate, error) {
 // Fingerprint returns the SDP fingerprint value, e.g. "sha-256 AB:CD:...".
 func (c *Certificate) Fingerprint() string { return c.fingerprint }
 
-// Session is an established DTLS association that keys SRTP.
-type Session interface {
-	// SRTPProtectionProfile returns the negotiated IANA SRTP protection profile.
-	SRTPProtectionProfile() uint16
-	// ExportKeyingMaterial exports keying material (RFC 5705).
-	ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error)
-	// Done is closed when the association ends, e.g. after a close_notify from the peer.
-	Done() <-chan struct{}
-	Close() error
-}
-
 // srtpProtectionProfiles are offered in order of preference.
 var srtpProtectionProfiles = []dtls.SRTPProtectionProfile{
 	dtls.SRTP_AEAD_AES_256_GCM,
@@ -73,7 +62,7 @@ type Config struct {
 }
 
 // Accept runs the server side of a DTLS handshake over conn and returns once it completes.
-func Accept(ctx context.Context, conn net.Conn, cfg Config) (Session, error) {
+func Accept(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
 	if cfg.Certificate == nil {
 		return nil, errors.New("dtls: config has no certificate")
 	}
@@ -104,7 +93,7 @@ func Accept(ctx context.Context, conn net.Conn, cfg Config) (Session, error) {
 		_ = c.Close()
 		return nil, errors.New("dtls: no SRTP protection profile negotiated")
 	}
-	s := &session{conn: c, done: make(chan struct{})}
+	s := &Session{conn: c, done: make(chan struct{})}
 	go s.drain()
 	return s, nil
 }
@@ -170,17 +159,20 @@ func verifyFingerprint(raw [][]byte, want []remoteFingerprint) error {
 	return errors.New("dtls: peer certificate does not match fingerprint")
 }
 
-type session struct {
+// Session is an established DTLS association that keys SRTP.
+type Session struct {
 	conn *dtls.Conn
 	done chan struct{}
 }
 
-func (s *session) SRTPProtectionProfile() uint16 {
+// SRTPProtectionProfile returns the negotiated IANA SRTP protection profile.
+func (s *Session) SRTPProtectionProfile() uint16 {
 	p, _ := s.conn.SelectedSRTPProtectionProfile()
 	return uint16(p)
 }
 
-func (s *session) ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error) {
+// ExportKeyingMaterial exports keying material (RFC 5705).
+func (s *Session) ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error) {
 	state, ok := s.conn.ConnectionState()
 	if !ok {
 		return nil, errors.New("dtls: no connection state")
@@ -188,12 +180,14 @@ func (s *session) ExportKeyingMaterial(label string, context []byte, length int)
 	return state.ExportKeyingMaterial(label, context, length)
 }
 
-func (s *session) Done() <-chan struct{} { return s.done }
+// Done is closed when the association ends, e.g. after a close_notify from the peer.
+func (s *Session) Done() <-chan struct{} { return s.done }
 
-func (s *session) Close() error { return s.conn.Close() }
+// Close closes the association.
+func (s *Session) Close() error { return s.conn.Close() }
 
 // drain reads and discards application data so post-handshake records are processed.
-func (s *session) drain() {
+func (s *Session) drain() {
 	defer close(s.done)
 	b := make([]byte, 8192)
 	for {
