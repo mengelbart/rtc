@@ -36,7 +36,7 @@ Review this list at each phase gate to avoid scope creep.
 | Public API shape | Three layers of independent packages (`transport`, `jsep`, `media/...`), no session object | `Engine`/`Session`/`Subscription` API around an internal SFU |
 | Transport libraries | Compose `pion/ice`, `dtls`, `srtp`, `sctp`, `sdp`, `rtp`, `rtcp` directly | Keep `pion/webrtc` internally |
 | DTLS | `pion/dtls/v4`: DTLS 1.3, falling back to 1.2 | `dtls/v3` (DTLS 1.2 only) |
-| RTP processing | Separate packages per stage (pacer, feedback, NACK, rewriting, simulcast), each a plain type the application wires | Pion `interceptor` chains, or one built-in pipeline |
+| RTP processing | Separate packages per stage (pacer, feedback, NACK, keyframe requests, simulcast layer identification), each a plain type the application wires. Forwarding logic (rewriting, layer selection) stays in the application | Pion `interceptor` chains, or one built-in pipeline |
 | Connection topology | Application's choice. The reference SFU uses two per client: publisher (client offers), subscriber (server offers) | Fixed publisher/subscriber pair in the library |
 | ICE role | Transports are ICE-lite and DTLS server (passive). Clients are full ICE | Full ICE agent on the server |
 | Negotiation rules | Strict default rule set in `jsep`, replaceable by the application | Fixed rules inside the library |
@@ -57,7 +57,7 @@ Open questions: target scale for the reference SFU, deployment network (public I
 ├────────────────┬───────────────────┬─────────────────────┤
 │ jsep           │ media/...         │                     │
 │ parse, check,  │ pacer, feedback,  │                     │
-│ build SDP      │ nack, rewrite,    │                     │
+│ build SDP      │ nack, keyframe,   │                     │
 │                │ simulcast, ...    │                     │
 ├────────────────┴───────────────────┤                     │
 │ transport: ICE-lite + DTLS + SRTP on a shared UDP mux,   │
@@ -79,7 +79,7 @@ The application decides how many transports a client has, who offers, when to re
 
 [mrtp](https://github.com/mengelbart/mrtp) v2, a MoQ and WebRTC relay, is the first consumer. It builds its WebRTC side from `transport`, `jsep` and the `media` parts it needs. Media from MoQ is written straight to a transport with `WriteRTP`, and media from browsers is read straight from `OnRTP`. No extra hooks are needed for bridging. If mrtp needs something only a library session object could provide, a lower layer is missing a hook.
 
-`cmd/devserver` contains the reference SFU: a publisher and a subscriber transport per client, server-offered renegotiation through a queue, per-subscriber rewriting and simulcast layer selection driven by the pacer's rate. It is the gate test for browsers and the worked example of how the layers compose. It is not a library package.
+`cmd/devserver` contains the reference SFU: a publisher and a subscriber transport per client, server-offered renegotiation through a queue, per-subscriber rewriting and simulcast layer selection driven by the pacer's rate. Rewriting and layer selection live in `cmd/devserver/internal` because only a forwarding server needs them. It is the gate test for browsers and the worked example of how the layers compose. It is not a library package.
 
 ### Congestion control
 
@@ -95,7 +95,7 @@ webrtc-go uses the `cca` core module (standard library only) and `cca/pion/rtcpf
 | --- | --- |
 | `transport/` | `Mux`, `Transport`, `Pipe` for tests without a network |
 | `jsep/` | SDP parsing, validation rules, offer and answer generation |
-| `media/` | One package per RTP stage: `pacer`, `feedback`, `nack`, `rewrite`, `simulcast`, `keyframe` |
+| `media/` | One package per RTP stage: `pacer`, `feedback`, `nack`, `simulcast`, `keyframe` |
 | `internal/` | Wrappers around each Pion library and other internals |
 | `cmd/devserver/` | Reference SFU, dev signaling server and browser test page |
 | `cmd/sdpdump/` | Prints the parsed `jsep.Description` of SDP files and rule violations |
@@ -185,7 +185,7 @@ func (p *Pacer) HandleRTCP(pkts []rtcp.Packet, now time.Time)
 func (p *Pacer) Rate() uint64 // bit/s, input for layer selection
 ```
 
-The other `media` packages follow the same pattern: `rewrite.Rewriter` maps one or more input streams onto one output SSRC with continuous sequence numbers and timestamps, `simulcast.Switcher` switches layers on keyframe boundaries, `nack` keeps a send history and answers NACKs, `keyframe` rate-limits PLI and FIR, `feedback` builds transport-cc and CCFB reports.
+The other `media` packages follow the same pattern: `simulcast` maps packets to RIDs, detects keyframes and estimates per-layer bitrates, `nack` keeps a send history and answers NACKs, `keyframe` rate-limits PLI and FIR, `feedback` builds transport-cc and CCFB reports.
 
 ## Restricted negotiation for browsers
 
@@ -226,7 +226,7 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 
 1. **Spike:** UDP mux plus ICE-lite, DTLS passive, SRTP keyed from the DTLS handshake, one RTP track echoed back.
 2. **Public transport and negotiation:** `transport` with `Mux`, receive time and ECN, `Pipe`. `jsep` parser, rules, offer and answer generation, trickle candidates. Gate: the devserver echoes a browser track over a server-offered second transport, using only public packages.
-3. **Media parts and reference SFU:** `rewrite`, `simulcast`, `keyframe`, `nack`, `pacer` with `cca`, `feedback` for transport-cc. The reference SFU in `cmd/devserver` composes them. Also:
+3. **Media parts and reference SFU:** `simulcast`, `keyframe`, `nack`, `pacer` with `cca`, `feedback` for transport-cc. The reference SFU in `cmd/devserver` composes them, with its own rewriting and layer selection. Also:
    - caller-supplied `net.PacketConn` for the mux, tested over [`mengelbart/netsim`](https://github.com/mengelbart/netsim)
    - tested interop with a full-ICE `pion/webrtc` client
 4. **mrtp integration:** mrtp builds its WebRTC side and MoQ bridging from the public packages. Every missing hook is added to a lower layer, not worked around with a session object.
@@ -242,7 +242,7 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 | Own RTP parts | Pacing, feedback, NACK and stats are reimplemented instead of taken from `interceptor` | Keep each package small and unit-tested, test under impairment with `netsim` early |
 | Pion v5 release candidates | `ice/v5` and `stun/v5` APIs may still change before v5 | Wrap them behind internal interfaces, bump to the final release when it ships |
 | Safari and Firefox SDP differences | Simulcast, codec profiles (H.264 especially) and extension support differ | Test all three browsers from phase 2. Keep a corpus of real offers and answers as test fixtures |
-| Keyframe handling when switching layers | Switching without a keyframe shows corruption | `simulcast.Switcher` switches on keyframe boundaries, `keyframe` requests PLI |
+| Keyframe handling when switching layers | Switching without a keyframe shows corruption | The reference SFU switches layers on keyframes found with `simulcast.IsKeyframe`, `keyframe` requests PLI |
 | Renegotiation races | Overlapping offers, rollback, lost candidates | Application concern. The reference SFU offers only from the server, serialized with a queue |
 | ICE and NAT behavior | ICE-lite needs correct public candidates, UDP mux config and firewalls | Pin down the deployment model early: public IPs, port range, TURN fallback |
 | Pion API changes | Library APIs shift between major versions | Pin versions, wrap each library behind a small internal interface |
