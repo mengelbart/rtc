@@ -65,7 +65,7 @@ The application owns rooms, auth, the signaling transport and anything that is n
 
 ### Congestion control
 
-Each subscriber transport gets its own `cca.Controller`, built by a factory when the session is created. The session layer drives it directly, without Pion's `interceptor`: it queues outgoing RTP, assigns transport-wide sequence numbers in send order, paces all of the transport's packets per the controller's window and pacing rate, and feeds parsed transport-cc reports back into the controller. Controllers come from `cca/registry` by name (Copa and GCC today, NADA and SCReAM later). Only the `cca` core module is used, which depends on the standard library only.
+Each subscriber transport gets its own `cca.Controller`, built by a factory when the session is created. The session layer drives it through `cca/rtpcc`, without Pion's `interceptor`: it queues outgoing RTP and sends when `rtpcc` allows it. `rtpcc` assigns transport-wide sequence numbers in send order, tracks packets in flight and RTT, and feeds feedback reports into the controller. On publisher transports, the session layer generates transport-cc feedback itself with `pion/rtcp`, for the client's own bandwidth estimation. Controllers come from `cca/registry` by name (Copa and GCC today, NADA and SCReAM later). webrtc-go uses the `cca` core module (standard library only) and `cca/pion/rtcpfb` (`pion/rtcp` and `pion/rtp` only) to convert between RTCP and `rtpcc`, never `cca/pion` or `pion/interceptor`.
 
 The controller's pacing rate (bit/s) is the bandwidth estimate that drives the `LayerPolicy` of the session's subscriptions.
 
@@ -135,9 +135,9 @@ type ICEConfig struct {
     // port, public IPs, TURN ...
 }
 
-// ControllerFactory builds a fresh congestion controller for one transport of a session.
-// Its PacingRate feeds the LayerPolicy. Nil disables congestion control.
-type ControllerFactory func(session string, t TransportKind) (cca.Controller, error)
+// ControllerFactory returns the constructor rtpcc uses to build the congestion controller
+// for one transport of a session. Its PacingRate feeds the LayerPolicy. Nil disables congestion control.
+type ControllerFactory func(session string, t TransportKind) func(cca.Config) cca.Controller
 
 // Session = one client. Holds a publisher and a subscriber transport.
 type Session struct{ /* ... */ }
