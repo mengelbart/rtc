@@ -15,6 +15,7 @@ import (
 	"github.com/mengelbart/webrtc-go/internal/demux"
 	"github.com/mengelbart/webrtc-go/internal/dtls"
 	"github.com/mengelbart/webrtc-go/internal/ice"
+	"github.com/mengelbart/webrtc-go/internal/sock"
 	"github.com/mengelbart/webrtc-go/internal/srtp"
 )
 
@@ -48,9 +49,10 @@ type Config struct {
 // New gathers the host candidates before it returns. LocalParameters carries
 // all of them and OnLocalCandidate is never called.
 //
-// Packet.Received is taken when the mux hands the packet to the transport,
-// before decryption. Packet.ECN is ECNNotECT and WriteRTP ignores its ecn
-// argument.
+// Packet.Received is taken when the mux reads the packet from the socket.
+// Packet.ECN is the codepoint of the received IP packet and WriteRTP sends
+// with its ecn argument, both only if Mux.ECNSupported reports true. Otherwise
+// Packet.ECN is ECNNotECT and WriteRTP ignores ecn.
 func New(cfg Config) (Transport, error) {
 	if cfg.Mux == nil {
 		return nil, errors.New("transport: config has no mux")
@@ -84,6 +86,7 @@ func New(cfg Config) (Transport, error) {
 		log:  log,
 		ice:  it,
 		cert: cert,
+		sock: cfg.Mux.sock,
 		local: Parameters{
 			ICEUfrag:     creds.Ufrag,
 			ICEPassword:  creds.Pwd,
@@ -103,13 +106,15 @@ func New(cfg Config) (Transport, error) {
 type pendingPacket struct {
 	kind demux.Kind
 	data []byte
-	at   time.Time
+	meta sock.Meta
 }
 
 type liteTransport struct {
 	log    *slog.Logger
 	ice    *ice.Lite
 	cert   *Certificate
+	sock   *sock.Conn
+	strip  *sock.StripConn
 	local  Parameters
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -213,16 +218,16 @@ func (t *liteTransport) OnRTCP(h func(Packet)) {
 	t.mu.Unlock()
 }
 
-func (t *liteTransport) WriteRTP(pkt []byte, _ ECN) (time.Time, error) {
-	return t.write(pkt, (*srtp.Context).EncryptRTP)
+func (t *liteTransport) WriteRTP(pkt []byte, ecn ECN) (time.Time, error) {
+	return t.write(pkt, (*srtp.Context).EncryptRTP, ecn)
 }
 
 func (t *liteTransport) WriteRTCP(pkt []byte) error {
-	_, err := t.write(pkt, (*srtp.Context).EncryptRTCP)
+	_, err := t.write(pkt, (*srtp.Context).EncryptRTCP, ECNNotECT)
 	return err
 }
 
-func (t *liteTransport) write(pkt []byte, encrypt func(*srtp.Context, []byte, []byte) ([]byte, error)) (time.Time, error) {
+func (t *liteTransport) write(pkt []byte, encrypt func(*srtp.Context, []byte, []byte) ([]byte, error), ecn ECN) (time.Time, error) {
 	t.mu.Lock()
 	state, tx, conn := t.state, t.tx, t.conn
 	t.mu.Unlock()
@@ -239,7 +244,10 @@ func (t *liteTransport) write(pkt []byte, encrypt func(*srtp.Context, []byte, []
 		return time.Time{}, err
 	}
 	t.txBuf = enc
-	if _, err := conn.Write(enc); err != nil {
+	if err := t.sock.WithECN(conn.RemoteAddr(), uint8(ecn&0x3), func() error {
+		_, err := conn.Write(enc)
+		return err
+	}); err != nil {
 		return time.Time{}, err
 	}
 	return time.Now(), nil
@@ -338,7 +346,8 @@ func (t *liteTransport) run(remoteFingerprints []string) {
 		t.fail("ICE", err)
 		return
 	}
-	dm := demux.NewHandler(conn, t.handle, demux.KindDTLS)
+	t.strip = sock.NewStripConn(conn)
+	dm := demux.NewHandler(t.strip, t.handle, demux.KindDTLS)
 	t.mu.Lock()
 	if terminal(t.state) {
 		t.mu.Unlock()
@@ -368,7 +377,7 @@ func (t *liteTransport) run(remoteFingerprints []string) {
 	t.rxMu.Lock()
 	t.rx = keys
 	for _, p := range t.pending {
-		t.deliver(p.kind, p.data, p.at)
+		t.deliver(p.kind, p.data, p.meta)
 	}
 	t.pending = nil
 	t.rxMu.Unlock()
@@ -401,23 +410,24 @@ func (t *liteTransport) run(remoteFingerprints []string) {
 }
 
 // handle receives the SRTP and SRTCP packets of the connection.
-func (t *liteTransport) handle(kind demux.Kind, b []byte, at time.Time) {
+func (t *liteTransport) handle(kind demux.Kind, b []byte, _ time.Time) {
 	if kind != demux.KindRTP && kind != demux.KindRTCP {
 		return
 	}
+	meta := t.strip.Meta()
 	t.rxMu.Lock()
 	defer t.rxMu.Unlock()
 	if t.rx == nil {
 		if len(t.pending) < maxPending {
-			t.pending = append(t.pending, pendingPacket{kind, bytes.Clone(b), at})
+			t.pending = append(t.pending, pendingPacket{kind, bytes.Clone(b), meta})
 		}
 		return
 	}
-	t.deliver(kind, b, at)
+	t.deliver(kind, b, meta)
 }
 
 // deliver decrypts one packet and passes it to its callback. The caller holds rxMu.
-func (t *liteTransport) deliver(kind demux.Kind, b []byte, at time.Time) {
+func (t *liteTransport) deliver(kind demux.Kind, b []byte, meta sock.Meta) {
 	decrypt := (*srtp.Context).DecryptRTP
 	if kind == demux.KindRTCP {
 		decrypt = (*srtp.Context).DecryptRTCP
@@ -435,6 +445,6 @@ func (t *liteTransport) deliver(kind demux.Kind, b []byte, at time.Time) {
 	}
 	t.mu.Unlock()
 	if h != nil {
-		h(Packet{Data: out, Received: at, ECN: ECNNotECT})
+		h(Packet{Data: out, Received: meta.Received, ECN: ECN(meta.ECN)})
 	}
 }

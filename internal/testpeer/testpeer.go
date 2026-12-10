@@ -8,12 +8,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mengelbart/webrtc-go/internal/demux"
+	"github.com/mengelbart/webrtc-go/internal/sock"
 	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
@@ -25,12 +27,18 @@ import (
 // Peer is one browser-like endpoint.
 type Peer struct {
 	agent *ice.Agent
+	sock  *sock.Conn
+	mux   *ice.UDPMuxDefault
+	strip *sock.StripConn
 	cands []string
 	cert  tls.Certificate
 	fp    transport.Fingerprint
 
 	// RTP and RTCP receive the decrypted packets.
 	RTP, RTCP chan []byte
+	// RTPECN receives the ECN codepoint of each packet sent to RTP, if the
+	// peer runs on a conn with ECN.
+	RTPECN chan transport.ECN
 
 	mu     sync.Mutex
 	dc     *dtls.Conn
@@ -41,11 +49,37 @@ type Peer struct {
 // New creates a peer with gathered IPv4 loopback host candidates.
 func New(t testing.TB) *Peer {
 	t.Helper()
-	a, err := ice.NewAgent(ice.WithIncludeLoopback(), ice.WithMulticastDNSMode(ice.MulticastDNSModeDisabled))
+	return newPeer(t, nil, ice.WithIncludeLoopback())
+}
+
+// NewOnConn creates a peer whose only host candidate is the address of conn,
+// for example a netsim PacketConn. The peer reads and writes ECN on conn if it
+// supports it and does not close conn.
+func NewOnConn(t testing.TB, conn net.PacketConn) *Peer {
+	t.Helper()
+	sc := sock.Wrap(conn, false)
+	mux, err := ice.NewUDPMuxDefault(ice.UDPMuxParams{UDPConn: sc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Peer{agent: a, RTP: make(chan []byte, 64), RTCP: make(chan []byte, 64)}
+	p := newPeer(t, sc, ice.WithUDPMux(mux), ice.WithIncludeLoopback())
+	p.mux = mux
+	return p
+}
+
+func newPeer(t testing.TB, sc *sock.Conn, opts ...ice.AgentOption) *Peer {
+	t.Helper()
+	a, err := ice.NewAgent(append(opts, ice.WithMulticastDNSMode(ice.MulticastDNSModeDisabled))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Peer{
+		agent:  a,
+		sock:   sc,
+		RTP:    make(chan []byte, 64),
+		RTCP:   make(chan []byte, 64),
+		RTPECN: make(chan transport.ECN, 64),
+	}
 	t.Cleanup(p.Close)
 	done := make(chan struct{})
 	if err := a.OnCandidate(func(c ice.Candidate) {
@@ -109,7 +143,12 @@ func (p *Peer) Connect(ctx context.Context, remote transport.Parameters) error {
 	if err != nil {
 		return fmt.Errorf("ICE: %w", err)
 	}
-	dm := demux.NewHandler(conn, p.handle, demux.KindDTLS)
+	var dconn net.Conn = conn
+	if p.sock != nil {
+		p.strip = sock.NewStripConn(conn)
+		dconn = p.strip
+	}
+	dm := demux.NewHandler(dconn, p.handle, demux.KindDTLS)
 	ep := dm.Endpoint(demux.KindDTLS)
 	dc, err := dtls.Client(ep, ep.RemoteAddr(),
 		dtls.WithCertificates(p.cert),
@@ -153,6 +192,10 @@ func (p *Peer) handle(kind demux.Kind, b []byte, _ time.Time) {
 	}
 	var out []byte
 	var err error
+	var meta sock.Meta
+	if p.strip != nil {
+		meta = p.strip.Meta()
+	}
 	ch := p.RTP
 	switch kind {
 	case demux.KindRTP:
@@ -170,18 +213,37 @@ func (p *Peer) handle(kind demux.Kind, b []byte, _ time.Time) {
 	case ch <- out:
 	default:
 	}
+	if kind == demux.KindRTP {
+		select {
+		case p.RTPECN <- transport.ECN(meta.ECN):
+		default:
+		}
+	}
 }
 
 // WriteRTP encrypts and sends one marshaled RTP packet.
 func (p *Peer) WriteRTP(pkt []byte) error {
+	return p.WriteRTPECN(pkt, transport.ECNNotECT)
+}
+
+// WriteRTPECN is like WriteRTP and marks the packet with ecn if the peer runs
+// on a conn with ECN.
+func (p *Peer) WriteRTPECN(pkt []byte, ecn transport.ECN) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	enc, err := p.tx.EncryptRTP(nil, pkt, nil)
 	if err != nil {
 		return err
 	}
-	_, err = p.dm.Endpoint(demux.KindDTLS).Write(enc)
-	return err
+	ep := p.dm.Endpoint(demux.KindDTLS)
+	write := func() error {
+		_, err := ep.Write(enc)
+		return err
+	}
+	if p.sock == nil {
+		return write()
+	}
+	return p.sock.WithECN(ep.RemoteAddr(), uint8(ecn), write)
 }
 
 // WriteRTCP encrypts and sends one marshaled compound RTCP packet.
@@ -217,4 +279,7 @@ func (p *Peer) Close() {
 		_ = dm.Close()
 	}
 	_ = p.agent.Close()
+	if p.mux != nil {
+		_ = p.mux.Close()
+	}
 }

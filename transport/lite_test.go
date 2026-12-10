@@ -88,20 +88,7 @@ func (s *server) awaitState(t *testing.T, want transport.State) {
 func connect(t *testing.T, s *server) *testpeer.Peer {
 	t.Helper()
 	p := testpeer.New(t)
-	if err := s.Start(p.Parameters()); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range p.Parameters().Candidates {
-		if err := s.AddRemoteCandidate(c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	if err := p.Connect(ctx, s.LocalParameters()); err != nil {
-		t.Fatal(err)
-	}
-	s.awaitState(t, transport.StateConnected)
+	connectPeer(t, s, p)
 	return p
 }
 
