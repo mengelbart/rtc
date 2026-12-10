@@ -27,12 +27,14 @@ Review this list at each phase gate to avoid scope creep.
 
 | Decision | Choice | Alternative considered |
 | --- | --- | --- |
-| Transport libraries | Compose `pion/ice`, `dtls`, `srtp`, `sctp`, `sdp`, `interceptor` directly | Keep `pion/webrtc` internally behind our API |
+| Transport libraries | Compose `pion/ice`, `dtls`, `srtp`, `sctp`, `sdp`, `rtp`, `rtcp` directly | Keep `pion/webrtc` internally behind our API |
+| DTLS | `pion/dtls/v4`: DTLS 1.3, falling back to 1.2 | `dtls/v3` (DTLS 1.2 only) |
+| RTP processing | Own send and receive pipeline in the session layer: pacing, transport-wide sequence numbers, feedback, NACK, keyframe requests, stats | Pion `interceptor` chains |
 | Connections per client | Two: publisher (client offers), subscriber (server offers) | One connection with renegotiation |
 | ICE role | Server is ICE-lite, DTLS server (passive). Clients are full ICE (browsers or `pion/webrtc`) | Full ICE agent on the server |
 | Signaling | Our own protocol (WebSocket or similar), WHIP/WHEP optional later | WHIP/WHEP only |
 | Codecs v1 | VP8, H.264, Opus | Add VP9/AV1 SVC later |
-| Congestion control | Per-session controller from [`mengelbart/cca`](https://github.com/mengelbart/cca) (`cca/pion`), selected by name from `cca/registry` | Static `interceptor` GCC/TWCC chain |
+| Congestion control | Per-session `cca.Controller` from [`mengelbart/cca`](https://github.com/mengelbart/cca), selected by name from `cca/registry`, driven by the session layer | `cca/pion` interceptor, Pion's GCC/TWCC interceptors |
 | CC feedback | transport-cc first, CCFB (RFC 8888, carries ECN) added next to it later | transport-cc only |
 | Sockets | Engine accepts a caller-supplied `net.PacketConn` for the UDP mux, or opens its own | Engine always opens its own sockets |
 
@@ -50,7 +52,7 @@ Open questions: target scale (rooms and subscribers per node), deployment networ
 │  ICE→DTLS→SRTP/SCTP wiring, RTP forwarding   │
 ├──────────────────────────────────────────────┤
 │ Pion: ice, dtls, srtp, sctp, sdp, rtp, rtcp, │
-│       interceptor, stun                      │
+│       stun                                   │
 └──────────────────────────────────────────────┘
 ```
 
@@ -63,7 +65,7 @@ The application owns rooms, auth, the signaling transport and anything that is n
 
 ### Congestion control
 
-Each subscriber transport gets its own interceptor chain, built by a factory when the session is created. The default chain uses a `cca/pion` `Controller`, which replaces Pion's TWCC header extension interceptor and pacer: it queues outgoing RTP, assigns transport-wide sequence numbers in send order and paces all of the transport's packets per the controller's window and pacing rate. Controllers come from `cca/registry` by name (Copa and GCC today, NADA and SCReAM later). The session layer must therefore not hardwire its own TWCC sender or pacer.
+Each subscriber transport gets its own `cca.Controller`, built by a factory when the session is created. The session layer drives it directly, without Pion's `interceptor`: it queues outgoing RTP, assigns transport-wide sequence numbers in send order, paces all of the transport's packets per the controller's window and pacing rate, and feeds parsed transport-cc reports back into the controller. Controllers come from `cca/registry` by name (Copa and GCC today, NADA and SCReAM later). Only the `cca` core module is used, which depends on the standard library only.
 
 The controller's pacing rate (bit/s) is the bandwidth estimate that drives the `LayerPolicy` of the session's subscriptions.
 
@@ -76,7 +78,7 @@ The controller's pacing rate (bit/s) is the bandwidth estimate that drives the `
 | `cmd/devserver/` | Dev signaling server and browser test page |
 | `testdata/` | Recorded browser SDP offers and answers |
 
-Pion versions follow the stable `pion/webrtc/v4` line (`ice/v4`, `dtls/v3`, `srtp/v3`, `sdp/v3`, `stun/v4`, `interceptor` v0.1), which is also what `cca/pion` builds on. Run `go mod download` once to build offline.
+Pion versions follow the `pion/webrtc/v5` line (`dtls/v4`, `ice/v5`, `stun/v5`), for DTLS 1.3. `ice/v5` and `stun/v5` are release candidates until v5 is released. Run `go mod download` once to build offline.
 
 ## Restricted negotiation for browsers
 
@@ -116,7 +118,7 @@ The API exposes tracks and sessions and hides transceivers, m-lines and signalin
 ```go
 package sfu
 
-// Engine owns shared resources: UDP mux, port range, codec config, interceptors.
+// Engine owns shared resources: UDP mux, port range, codec config.
 type Engine struct{ /* ... */ }
 
 func New(cfg Config) (*Engine, error)
@@ -124,7 +126,7 @@ func New(cfg Config) (*Engine, error)
 type Config struct {
     ICE          ICEConfig          // ice-lite, UDP mux, public IPs, TURN
     Codecs       []Codec            // fixed list and payload types
-    Interceptors InterceptorFactory // per-transport chain: NACK, CC, stats
+    Controllers  ControllerFactory  // per-transport congestion controller
     Logger       Logger
 }
 
@@ -133,17 +135,9 @@ type ICEConfig struct {
     // port, public IPs, TURN ...
 }
 
-// InterceptorFactory builds a fresh interceptor chain for one transport of a session.
-type InterceptorFactory func(session string, t TransportKind) (Interceptors, error)
-
-type Interceptors struct {
-    Registry  *interceptor.Registry
-    Estimator BandwidthEstimator // optional, feeds the LayerPolicy
-}
-
-type BandwidthEstimator interface {
-    PacingRate() int // bit/s, e.g. a cca/pion Controller
-}
+// ControllerFactory builds a fresh congestion controller for one transport of a session.
+// Its PacingRate feeds the LayerPolicy. Nil disables congestion control.
+type ControllerFactory func(session string, t TransportKind) (cca.Controller, error)
 
 // Session = one client. Holds a publisher and a subscriber transport.
 type Session struct{ /* ... */ }
@@ -190,8 +184,8 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 
 1. **Spike:** UDP mux plus ICE-lite, DTLS passive, SRTP keyed from the DTLS handshake, one RTP track echoed back.
 2. **Negotiation:** SDP subset parser and generator, publisher answer, server-offered subscriber connection, trickle candidates.
-3. **Forwarding:** per-subscriber SSRC, sequence and timestamp rewriting, RID-based simulcast, keyframe requests, interceptor chain. Also what mrtp v2 needs to integrate WebRTC:
-   - per-session interceptor factory with a `cca/pion` controller, its pacing rate driving the `LayerPolicy`
+3. **Forwarding:** per-subscriber SSRC, sequence and timestamp rewriting, RID-based simulcast, keyframe requests, NACK. Also what mrtp v2 needs to integrate WebRTC:
+   - per-session `cca` controller with our own pacer and transport-cc feedback path, its pacing rate driving the `LayerPolicy`
    - caller-supplied `net.PacketConn` for the UDP mux, tested over [`mengelbart/netsim`](https://github.com/mengelbart/netsim)
    - tested interop with a full-ICE `pion/webrtc` client
 4. **Application media:** application-sourced `PublishedTrack` with `WriteRTP` and keyframe-request callback, `OnRTP` tap before rewriting. Needed for mrtp's MoQ bridging milestone.
@@ -201,8 +195,9 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 
 | Risk | Why it bites | Mitigation |
 | --- | --- | --- |
-| Congestion control and layer switching | Wrong estimates cause freezes or wasted bandwidth | Use `cca/pion` controllers behind a factory. Add a simple, conservative layer policy first |
-| `cca/pion` maturity | Send path is done, the TWCC feedback path is not | Track it as a phase 3 dependency. Keep Pion's GCC usable through the same factory as a fallback |
+| Congestion control and layer switching | Wrong estimates cause freezes or wasted bandwidth | Use `cca` controllers behind a factory. Add a simple, conservative layer policy first |
+| Own RTP pipeline | Pacing, feedback, NACK and stats are reimplemented instead of taken from `interceptor` | Keep each stage small and unit-tested, test under impairment with `netsim` early |
+| Pion v5 release candidates | `ice/v5` and `stun/v5` APIs may still change before v5 | Wrap them behind internal interfaces, bump to the final release when it ships |
 | Safari and Firefox SDP differences | Simulcast, codec profiles (H.264 especially) and extension support differ | Test all three browsers from phase 2. Keep a corpus of real offers and answers as test fixtures |
 | Keyframe handling when switching layers | Switching without a keyframe shows corruption | Rewrite seq/timestamps per subscriber, request PLI, switch on keyframe boundaries |
 | Renegotiation races | Overlapping offers, rollback, lost candidates | Server-only offers on the subscriber, serialized with a queue |
