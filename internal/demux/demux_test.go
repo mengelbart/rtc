@@ -105,3 +105,39 @@ func TestDemux(t *testing.T) {
 		t.Fatal("read loop did not stop")
 	}
 }
+
+func TestDemuxHandler(t *testing.T) {
+	a, b := dpipe.Pipe()
+	type pkt struct {
+		kind Kind
+		data []byte
+		at   time.Time
+	}
+	got := make(chan pkt, 4)
+	before := time.Now()
+	d := NewHandler(a, func(k Kind, data []byte, at time.Time) {
+		got <- pkt{k, append([]byte(nil), data...), at}
+	}, KindDTLS)
+	defer d.Close()
+	defer b.Close()
+
+	for _, p := range [][]byte{{22, 1}, {0x80, 96, 1}, {0x80, 200, 2}} {
+		if _, err := b.Write(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []pkt{{kind: KindRTP, data: []byte{0x80, 96, 1}}, {kind: KindRTCP, data: []byte{0x80, 200, 2}}} {
+		select {
+		case p := <-got:
+			if p.kind != want.kind || !bytes.Equal(p.data, want.data) || p.at.Before(before) {
+				t.Fatalf("got %v %x at %v", p.kind, p.data, p.at)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timeout")
+		}
+	}
+	buf := make([]byte, 16)
+	if n, err := d.Endpoint(KindDTLS).Read(buf); err != nil || !bytes.Equal(buf[:n], []byte{22, 1}) {
+		t.Fatalf("DTLS endpoint got %x %v", buf[:n], err)
+	}
+}

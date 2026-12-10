@@ -47,7 +47,7 @@ func handshake(t *testing.T, remoteFingerprint func(client *Certificate) string,
 	defer cancel()
 	res := make(chan result, 1)
 	go func() {
-		s, err := Accept(ctx, a, Config{Certificate: server, RemoteFingerprint: remoteFingerprint(client)})
+		s, err := Accept(ctx, a, Config{Certificate: server, RemoteFingerprints: []string{remoteFingerprint(client)}})
 		res <- result{s, err}
 	}()
 
@@ -133,3 +133,55 @@ func TestParseFingerprint(t *testing.T) {
 }
 
 var _ net.PacketConn = (*packetConn)(nil)
+
+func TestAcceptAnyFingerprint(t *testing.T) {
+	other, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := dpipe.Pipe()
+	defer a.Close()
+	defer b.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res := make(chan result, 1)
+	go func() {
+		s, err := Accept(ctx, a, Config{Certificate: server, RemoteFingerprints: []string{"md17 AA", other.Fingerprint(), client.Fingerprint()}})
+		res <- result{s, err}
+	}()
+	pc := &packetConn{Conn: b, raddr: b.RemoteAddr()}
+	c, err := dtls.Client(pc, pc.raddr,
+		dtls.WithCertificates(client.tls),
+		dtls.WithSRTPProtectionProfiles(dtls.SRTP_AES128_CM_HMAC_SHA1_80),
+		dtls.WithInsecureSkipVerify(true),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := <-res
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	defer r.s.Close()
+
+	// The session ends when the peer closes.
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("session not done after peer close")
+	}
+}

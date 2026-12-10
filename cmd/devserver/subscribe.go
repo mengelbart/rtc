@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 
-	"github.com/mengelbart/webrtc-go/internal/ice"
 	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
+	"github.com/mengelbart/webrtc-go/transport"
 )
 
 // outCodec is the codec the server offers for a track on the subscriber transport.
@@ -59,7 +59,7 @@ func echoable(m *offerMedia) bool {
 }
 
 // buildSubscribeOffer writes the server's sendonly offer with one section per track.
-func buildSubscribeOffer(tracks []*track, p answerParams) string {
+func buildSubscribeOffer(tracks []*track, p transport.Parameters) string {
 	bundle := make([]string, len(tracks))
 	for i, t := range tracks {
 		bundle[i] = t.mid
@@ -89,35 +89,33 @@ func buildSubscribeOffer(tracks []*track, p answerParams) string {
 }
 
 // parseSubscribeAnswer checks the browser's answer to the subscriber offer and returns its ICE
-// credentials and DTLS fingerprint.
-func parseSubscribeAnswer(raw string, tracks []*track) (ice.Credentials, string, error) {
+// credentials and DTLS fingerprints.
+func parseSubscribeAnswer(raw string, tracks []*track) (transport.Parameters, error) {
 	d, err := sdpmodel.Parse([]byte(raw))
 	if err != nil {
-		return ice.Credentials{}, "", fmt.Errorf("parse subscribe answer: %w", err)
+		return transport.Parameters{}, fmt.Errorf("parse subscribe answer: %w", err)
 	}
-	var creds ice.Credentials
-	var fingerprint string
+	var remote transport.Parameters
 	for _, t := range tracks {
 		m, ok := d.MediaByMid(t.mid)
 		if !ok {
-			return creds, "", fmt.Errorf("subscribe answer has no mid %q", t.mid)
+			return remote, fmt.Errorf("subscribe answer has no mid %q", t.mid)
 		}
 		if m.Rejected() {
-			return creds, "", fmt.Errorf("subscribe answer rejects mid %q", t.mid)
+			return remote, fmt.Errorf("subscribe answer rejects mid %q", t.mid)
 		}
 		if m.Setup != sdpmodel.SetupActive {
-			return creds, "", fmt.Errorf("subscribe answer has a=setup:%s, the server is passive", m.Setup)
+			return remote, fmt.Errorf("subscribe answer has a=setup:%s, the server is passive", m.Setup)
 		}
 		if len(m.Fingerprints) == 0 || m.ICE.Ufrag == "" || m.ICE.Pwd == "" {
-			return creds, "", errors.New("subscribe answer lacks ICE credentials or fingerprint")
+			return remote, errors.New("subscribe answer lacks ICE credentials or fingerprint")
 		}
-		if fingerprint == "" {
-			creds = ice.Credentials{Ufrag: m.ICE.Ufrag, Pwd: m.ICE.Pwd}
-			fingerprint = m.Fingerprints[0].Algorithm + " " + m.Fingerprints[0].Value
+		if len(remote.Fingerprints) == 0 {
+			remote = remoteParameters(m)
 		}
 	}
-	if fingerprint == "" {
-		return creds, "", errors.New("subscribe answer has no media")
+	if len(remote.Fingerprints) == 0 {
+		return remote, errors.New("subscribe answer has no media")
 	}
-	return creds, fingerprint, nil
+	return remote, nil
 }

@@ -61,6 +61,9 @@ type Fingerprint struct {
 	Value string
 }
 
+// String returns the a=fingerprint attribute value, e.g. "sha-256 AB:CD:...".
+func (f Fingerprint) String() string { return f.Algorithm + " " + f.Value }
+
 // Parameters are the ICE and DTLS parameters one side announces in SDP.
 type Parameters struct {
 	// ICEUfrag is the ICE username fragment (a=ice-ufrag).

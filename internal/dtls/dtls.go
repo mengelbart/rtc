@@ -49,6 +49,8 @@ type Session interface {
 	SRTPProtectionProfile() uint16
 	// ExportKeyingMaterial exports keying material (RFC 5705).
 	ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error)
+	// Done is closed when the association ends, e.g. after a close_notify from the peer.
+	Done() <-chan struct{}
 	Close() error
 }
 
@@ -62,9 +64,10 @@ var SRTPProtectionProfiles = []dtls.SRTPProtectionProfile{
 // Config configures a DTLS server.
 type Config struct {
 	Certificate *Certificate
-	// RemoteFingerprint is the peer's SDP fingerprint value, e.g. "sha-256 AB:CD:...".
-	RemoteFingerprint string
-	LoggerFactory     logging.LoggerFactory
+	// RemoteFingerprints are the peer's SDP fingerprint values, e.g. "sha-256 AB:CD:...".
+	// The peer certificate must match one of them, unsupported hash functions are skipped.
+	RemoteFingerprints []string
+	LoggerFactory      logging.LoggerFactory
 }
 
 // Accept runs the server side of a DTLS handshake over conn and returns once it completes.
@@ -72,7 +75,7 @@ func Accept(ctx context.Context, conn net.Conn, cfg Config) (Session, error) {
 	if cfg.Certificate == nil {
 		return nil, errors.New("dtls: config has no certificate")
 	}
-	algo, want, err := parseFingerprint(cfg.RemoteFingerprint)
+	want, err := parseFingerprints(cfg.RemoteFingerprints)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +85,7 @@ func Accept(ctx context.Context, conn net.Conn, cfg Config) (Session, error) {
 		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
 		dtls.WithClientAuth(dtls.RequireAnyClientCert),
 		dtls.WithVerifyPeerCertificate(func(raw [][]byte, _ [][]*x509.Certificate) error {
-			return verifyFingerprint(raw, algo, want)
+			return verifyFingerprint(raw, want)
 		}),
 	}
 	if cfg.LoggerFactory != nil {
@@ -101,7 +104,7 @@ func Accept(ctx context.Context, conn net.Conn, cfg Config) (Session, error) {
 		_ = c.Close()
 		return nil, errors.New("dtls: no SRTP protection profile negotiated")
 	}
-	s := &session{conn: c}
+	s := &session{conn: c, done: make(chan struct{})}
 	go s.drain()
 	return s, nil
 }
@@ -118,7 +121,36 @@ func parseFingerprint(v string) (crypto.Hash, string, error) {
 	return algo, strings.TrimSpace(value), nil
 }
 
-func verifyFingerprint(raw [][]byte, algo crypto.Hash, want string) error {
+// remoteFingerprint is one parsed SDP fingerprint.
+type remoteFingerprint struct {
+	algo  crypto.Hash
+	value string
+}
+
+// parseFingerprints parses the supported fingerprints of vs and fails if none is left.
+func parseFingerprints(vs []string) ([]remoteFingerprint, error) {
+	var fps []remoteFingerprint
+	var firstErr error
+	for _, v := range vs {
+		algo, value, err := parseFingerprint(v)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		fps = append(fps, remoteFingerprint{algo, value})
+	}
+	if len(fps) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errors.New("dtls: no remote fingerprint")
+	}
+	return fps, nil
+}
+
+func verifyFingerprint(raw [][]byte, want []remoteFingerprint) error {
 	if len(raw) == 0 {
 		return errors.New("dtls: peer sent no certificate")
 	}
@@ -126,18 +158,21 @@ func verifyFingerprint(raw [][]byte, algo crypto.Hash, want string) error {
 	if err != nil {
 		return err
 	}
-	got, err := fingerprint.Fingerprint(cert, algo)
-	if err != nil {
-		return err
+	for _, fp := range want {
+		got, err := fingerprint.Fingerprint(cert, fp.algo)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(got, fp.value) {
+			return nil
+		}
 	}
-	if !strings.EqualFold(got, want) {
-		return errors.New("dtls: peer certificate does not match fingerprint")
-	}
-	return nil
+	return errors.New("dtls: peer certificate does not match fingerprint")
 }
 
 type session struct {
 	conn *dtls.Conn
+	done chan struct{}
 }
 
 func (s *session) SRTPProtectionProfile() uint16 {
@@ -153,10 +188,13 @@ func (s *session) ExportKeyingMaterial(label string, context []byte, length int)
 	return state.ExportKeyingMaterial(label, context, length)
 }
 
+func (s *session) Done() <-chan struct{} { return s.done }
+
 func (s *session) Close() error { return s.conn.Close() }
 
 // drain reads and discards application data so post-handshake records are processed.
 func (s *session) drain() {
+	defer close(s.done)
 	b := make([]byte, 8192)
 	for {
 		if _, err := s.conn.Read(b); err != nil {

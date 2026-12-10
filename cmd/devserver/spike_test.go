@@ -12,8 +12,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/webrtc-go/internal/demux"
-	idtls "github.com/mengelbart/webrtc-go/internal/dtls"
-	"github.com/mengelbart/webrtc-go/internal/ice"
+	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
 	"github.com/pion/dtls/v4/pkg/crypto/selfsign"
@@ -119,16 +118,17 @@ func (c *testClient) dial(t *testing.T, answer string) net.Conn {
 
 func newTestSpikeHandler(t *testing.T) *spikeHandler {
 	t.Helper()
-	mux, err := ice.ListenUDPMux("127.0.0.1:0", nil)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mux, err := transport.ListenMux("127.0.0.1:0", transport.MuxConfig{Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mux.Close() })
-	cert, err := idtls.GenerateCertificate()
+	cert, err := transport.GenerateCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newSpikeHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), ice.Config{Mux: mux, IncludeLoopback: true}, cert)
+	return newSpikeHandler(log, transport.Config{Mux: mux, Certificate: cert, IncludeLoopback: true})
 }
 
 // publish sends the client's offer to h and returns the answer.
@@ -194,7 +194,7 @@ func TestSpikeMedia(t *testing.T) {
 
 	client := newTestClient(t)
 	answer := publish(t, h, p, client.offer(t, "sha-256 "+fp), client)
-	if !strings.Contains(answer, "a=fingerprint:"+h.cert.Fingerprint()+"\r\n") {
+	if !strings.Contains(answer, "a=fingerprint:"+h.cfg.Certificate.Fingerprint().String()+"\r\n") {
 		t.Fatalf("answer lacks server fingerprint:\n%s", answer)
 	}
 	conn := client.dial(t, answer)

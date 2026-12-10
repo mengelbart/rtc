@@ -116,10 +116,11 @@ func NewMux(conn net.PacketConn, cfg MuxConfig) (*Mux, error) // conn is caller-
 func ListenMux(addr string, cfg MuxConfig) (*Mux, error)
 
 type Config struct {
-    Mux         *Mux
-    Certificate *Certificate  // nil generates one
-    PublicAddrs []netip.Addr  // announced for 1:1 NAT
-    Logger      *slog.Logger
+    Mux             *Mux
+    Certificate     *Certificate // nil generates one, shareable across transports
+    PublicAddrs     []netip.Addr // announced for 1:1 NAT
+    IncludeLoopback bool
+    Logger          *slog.Logger
 }
 
 func New(cfg Config) (Transport, error)

@@ -1,6 +1,7 @@
 package srtp
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -18,7 +19,7 @@ import (
 	"github.com/pion/transport/v5/dpipe"
 )
 
-// TestDTLSKeyedSession keys a server Session from a DTLS handshake and decrypts packets of a pion/srtp client.
+// TestDTLSKeyedSession keys a server Context from a DTLS handshake and exchanges packets with a pion/srtp client.
 func TestDTLSKeyedSession(t *testing.T) {
 	for name, profile := range map[string]dtls.SRTPProtectionProfile{
 		"AES128_CM_HMAC_SHA1_80": dtls.SRTP_AES128_CM_HMAC_SHA1_80,
@@ -53,8 +54,8 @@ func testDTLSKeyedSession(t *testing.T, profile dtls.SRTPProtectionProfile) {
 	res := make(chan result, 1)
 	go func() {
 		s, err := idtls.Accept(ctx, server.Endpoint(demux.KindDTLS), idtls.Config{
-			Certificate:       serverCert,
-			RemoteFingerprint: fingerprintOf(t, clientCert.Certificate[0]),
+			Certificate:        serverCert,
+			RemoteFingerprints: []string{fingerprintOf(t, clientCert.Certificate[0])},
 		})
 		res <- result{s, err}
 	}()
@@ -77,74 +78,68 @@ func testDTLSKeyedSession(t *testing.T, profile dtls.SRTPProtectionProfile) {
 	}
 	defer r.s.Close()
 
-	s, err := New(Config{
-		Keys:    r.s,
-		Profile: r.s.SRTPProtectionProfile(),
-		RTP:     server.Endpoint(demux.KindRTP),
-		RTCP:    server.Endpoint(demux.KindRTCP),
-	})
+	s, err := New(r.s, r.s.SRTPProtectionProfile(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 
 	state, _ := dc.ConnectionState()
-	clientConfig := func() *srtp.Config {
-		c := &srtp.Config{Profile: srtp.ProtectionProfile(profile)}
-		if err := c.ExtractSessionKeysFromDTLS(&state, true); err != nil {
-			t.Fatal(err)
-		}
-		return c
+	keys := srtp.Config{Profile: srtp.ProtectionProfile(profile)}
+	if err := keys.ExtractSessionKeysFromDTLS(&state, true); err != nil {
+		t.Fatal(err)
 	}
-	clientRTP, err := srtp.NewSessionSRTP(client.Endpoint(demux.KindRTP), clientConfig())
+	clientTx, err := srtp.CreateContext(keys.Keys.LocalMasterKey, keys.Keys.LocalMasterSalt, keys.Profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clientRTP.Close()
-	clientRTCP, err := srtp.NewSessionSRTCP(client.Endpoint(demux.KindRTCP), clientConfig())
+	clientRx, err := srtp.CreateContext(keys.Keys.RemoteMasterKey, keys.Keys.RemoteMasterSalt, keys.Profile)
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer clientRTCP.Close()
-
-	w, err := clientRTP.OpenWriteStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hdr := &rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 4711, Timestamp: 1, SSRC: 0xcafe}
-	if _, err := w.WriteRTP(hdr, []byte("payload")); err != nil {
-		t.Fatal(err)
-	}
-	rr, err := s.AcceptRTP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 1500)
-	n, got, err := rr.ReadRTP(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rr.SSRC() != 0xcafe || got.SequenceNumber != 4711 || got.PayloadType != 96 || n != 12+len("payload") {
-		t.Fatalf("got ssrc %#x header %+v size %d", rr.SSRC(), got, n)
 	}
 
-	wc, err := clientRTCP.OpenWriteStream()
+	rtpPkt, err := (&rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: 4711, Timestamp: 1, SSRC: 0xcafe}, Payload: []byte("payload")}).Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkt, err := (&rtcp.PictureLossIndication{SenderSSRC: 0xcafe, MediaSSRC: 0xbeef}).Marshal()
+	rtcpPkt, err := (&rtcp.PictureLossIndication{SenderSSRC: 0xcafe, MediaSSRC: 0xbeef}).Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wc.Write(pkt); err != nil {
-		t.Fatal(err)
-	}
-	rc, err := s.AcceptRTCP()
+
+	// Client to server.
+	enc, err := clientTx.EncryptRTP(nil, rtpPkt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := rc.Read(buf); err != nil || n != len(pkt) {
-		t.Fatalf("RTCP read %d %v", n, err)
+	got, err := s.DecryptRTP(nil, enc)
+	if err != nil || !bytes.Equal(got, rtpPkt) {
+		t.Fatalf("server RTP %x %v", got, err)
+	}
+	if _, err := s.DecryptRTP(nil, enc); err == nil {
+		t.Fatal("replayed RTP accepted")
+	}
+	enc, err = clientTx.EncryptRTCP(nil, rtcpPkt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.DecryptRTCP(nil, enc); err != nil || !bytes.Equal(got, rtcpPkt) {
+		t.Fatalf("server RTCP %x %v", got, err)
+	}
+
+	// Server to client.
+	enc, err = s.EncryptRTP(nil, rtpPkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := clientRx.DecryptRTP(nil, enc, nil); err != nil || !bytes.Equal(got, rtpPkt) {
+		t.Fatalf("client RTP %x %v", got, err)
+	}
+	enc, err = s.EncryptRTCP(nil, rtcpPkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := clientRx.DecryptRTCP(nil, enc, nil); err != nil || !bytes.Equal(got, rtcpPkt) {
+		t.Fatalf("client RTCP %x %v", got, err)
 	}
 }
 
