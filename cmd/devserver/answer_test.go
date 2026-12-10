@@ -28,6 +28,7 @@ const chromeLikeOffer = "v=0\r\n" +
 	"a=setup:actpass\r\n" +
 	"a=mid:0\r\n" +
 	"a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n" +
+	"a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n" +
 	"a=sendonly\r\n" +
 	"a=msid:stream audio\r\n" +
 	"a=rtcp-mux\r\n" +
@@ -51,11 +52,13 @@ const chromeLikeOffer = "v=0\r\n" +
 	"a=setup:actpass\r\n" +
 	"a=mid:1\r\n" +
 	"a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n" +
+	"a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n" +
 	"a=sendonly\r\n" +
 	"a=msid:stream video\r\n" +
 	"a=rtcp-mux\r\n" +
 	"a=rtcp-rsize\r\n" +
 	"a=rtpmap:96 VP8/90000\r\n" +
+	"a=rtcp-fb:96 transport-cc\r\n" +
 	"a=rtcp-fb:96 nack\r\n" +
 	"a=rtpmap:97 rtx/90000\r\n" +
 	"a=fmtp:97 apt=96\r\n" +
@@ -142,6 +145,9 @@ func TestBuildAnswerRules(t *testing.T) {
 		"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n",
 		"a=rtpmap:96 VP8/90000\r\n",
 		"a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n",
+		"a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n",
+		"a=rtcp-fb:96 transport-cc\r\n",
+		"a=rtcp-fb:111 transport-cc\r\n",
 		"a=candidate:1 1 udp 2130706431 192.0.2.1 50000 typ host\r\n",
 		"m=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\n",
 		"a=rid:q recv\r\n",
