@@ -67,6 +67,17 @@ Each subscriber transport gets its own interceptor chain, built by a factory whe
 
 The controller's pacing rate (bit/s) is the bandwidth estimate that drives the `LayerPolicy` of the session's subscriptions.
 
+### Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `sfu/` | Public publisher/subscriber API |
+| `internal/` | Wrappers around each Pion library and other internals |
+| `cmd/devserver/` | Dev signaling server and browser test page |
+| `testdata/` | Recorded browser SDP offers and answers |
+
+Pion versions follow the stable `pion/webrtc/v4` line (`ice/v4`, `dtls/v3`, `srtp/v3`, `sdp/v3`, `stun/v4`, `interceptor` v0.1), which is also what `cca/pion` builds on. Run `go mod download` once to build offline.
+
 ## Restricted negotiation for browsers
 
 Browsers always speak JSEP and SDP, so the server parses and generates it, but accepts only a narrow subset and rejects the rest with a clear error. The same rules apply to non-browser clients.
