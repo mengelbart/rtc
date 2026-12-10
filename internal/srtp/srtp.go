@@ -19,6 +19,10 @@ type Session interface {
 	AcceptRTP() (RTPReader, error)
 	// AcceptRTCP returns the next inbound RTCP stream.
 	AcceptRTCP() (RTCPReader, error)
+	// WriteRTP encrypts and sends one RTP packet.
+	WriteRTP(h *rtp.Header, payload []byte) (int, error)
+	// WriteRTCP encrypts and sends one marshaled compound RTCP packet.
+	WriteRTCP(b []byte) (int, error)
 	Close() error
 }
 
@@ -49,8 +53,10 @@ type Config struct {
 }
 
 type session struct {
-	rtp  *srtp.SessionSRTP
-	rtcp *srtp.SessionSRTCP
+	rtp   *srtp.SessionSRTP
+	rtcp  *srtp.SessionSRTCP
+	rtpW  *srtp.WriteStreamSRTP
+	rtcpW *srtp.WriteStreamSRTCP
 }
 
 // New derives the SRTP keys (RFC 5764) and starts the SRTP and SRTCP sessions.
@@ -82,8 +88,22 @@ func New(cfg Config) (Session, error) {
 		_ = rtpSession.Close()
 		return nil, err
 	}
-	return &session{rtp: rtpSession, rtcp: rtcpSession}, nil
+	s := &session{rtp: rtpSession, rtcp: rtcpSession}
+	if s.rtpW, err = rtpSession.OpenWriteStream(); err == nil {
+		s.rtcpW, err = rtcpSession.OpenWriteStream()
+	}
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
 }
+
+func (s *session) WriteRTP(h *rtp.Header, payload []byte) (int, error) {
+	return s.rtpW.WriteRTP(h, payload)
+}
+
+func (s *session) WriteRTCP(b []byte) (int, error) { return s.rtcpW.Write(b) }
 
 func (s *session) AcceptRTP() (RTPReader, error) {
 	r, _, err := s.rtp.AcceptStream()

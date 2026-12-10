@@ -1,11 +1,13 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mengelbart/webrtc-go/internal/ice"
-	"github.com/pion/sdp/v3"
+	"github.com/mengelbart/webrtc-go/internal/sdpmodel"
 )
 
 // chromeLikeOffer is a trimmed publish offer in the shape Chrome sends with max-bundle.
@@ -66,6 +68,12 @@ const chromeLikeOffer = "v=0\r\n" +
 	"a=rid:f send\r\n" +
 	"a=simulcast:send q;h;f\r\n"
 
+var testParams = answerParams{
+	ICE:         ice.Credentials{Ufrag: "locU", Pwd: "localpasswordlocalpassword"},
+	Candidates:  []string{"1 1 udp 2130706431 192.0.2.1 50000 typ host"},
+	Fingerprint: "sha-256 AB:CD",
+}
+
 func TestParseOffer(t *testing.T) {
 	o, err := parseOffer(chromeLikeOffer)
 	if err != nil {
@@ -81,28 +89,42 @@ func TestParseOffer(t *testing.T) {
 		t.Fatalf("got %d media", len(o.Media))
 	}
 	audio, video := o.Media[0], o.Media[1]
-	if audio.Codec == nil || audio.Codec.PT != "111" || audio.Codec.Fmtp != "minptime=10;useinbandfec=1" {
+	if audio.Codec == nil || audio.Codec.PayloadType != 111 || audio.Codec.Fmtp != "minptime=10;useinbandfec=1" {
 		t.Errorf("audio codec %+v", audio.Codec)
 	}
-	if video.Codec == nil || video.Codec.PT != "96" || video.Codec.Rtpmap != "VP8/90000" {
+	if video.Codec == nil || video.Codec.PayloadType != 96 || video.Codec.Name != "VP8" {
 		t.Errorf("video codec %+v", video.Codec)
 	}
-	if audio.MidExtID != 4 || audio.Direction != "sendonly" || video.Mid != "1" {
+	if audio.MidExtID != 4 || audio.Direction != sdpmodel.DirectionSendOnly || video.Mid != "1" {
 		t.Errorf("media %+v %+v", audio, video)
 	}
 }
 
-func TestBuildAnswer(t *testing.T) {
+func TestParseOfferErrors(t *testing.T) {
+	if _, err := parseOffer("v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"); err == nil {
+		t.Error("expected error for offer without media")
+	}
+	if _, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "a=setup:actpass", "a=setup:passive")); err == nil {
+		t.Error("expected error for passive offer")
+	}
+	o, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "VP8", "XYZ"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Media[1].Codec == nil || o.Media[1].Codec.PayloadType != 102 {
+		t.Errorf("fallback codec %+v", o.Media[1].Codec)
+	}
+}
+
+func TestBuildAnswerRules(t *testing.T) {
 	o, err := parseOffer(chromeLikeOffer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.Media = append(o.Media, offerMedia{Kind: "application", Proto: "UDP/DTLS/SCTP", Mid: "2"})
-	answer, err := buildAnswer(o, answerParams{
-		ICE:         ice.Credentials{Ufrag: "locU", Pwd: "localpasswordlocalpassword"},
-		Candidates:  []string{"1 1 udp 2130706431 192.0.2.1 50000 typ host"},
-		Fingerprint: "sha-256 AB:CD",
-	})
+	dc := *o.Media[1].Media
+	dc.Mid, dc.Kind, dc.Protocol = "2", sdpmodel.KindApplication, "UDP/DTLS/SCTP"
+	o.Media = append(o.Media, &offerMedia{Media: &dc})
+	answer, err := buildAnswer(o, testParams)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +141,8 @@ func TestBuildAnswer(t *testing.T) {
 		"a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n",
 		"a=candidate:1 1 udp 2130706431 192.0.2.1 50000 typ host\r\n",
 		"m=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+		"a=rid:q recv\r\n",
+		"a=simulcast:recv q;h;f\r\n",
 	} {
 		if !strings.Contains(answer, want) {
 			t.Errorf("answer lacks %q", want)
@@ -127,27 +151,129 @@ func TestBuildAnswer(t *testing.T) {
 	if n := strings.Count(answer, "a=candidate:"); n != 1 {
 		t.Errorf("got %d candidate lines, want 1", n)
 	}
-	var s sdp.SessionDescription
-	if err := s.UnmarshalString(answer); err != nil {
-		t.Fatalf("answer does not parse: %v\n%s", err, answer)
+}
+
+// TestFixtureAnswers builds an answer for every browser offer and checks it against the negotiation rules.
+func TestFixtureAnswers(t *testing.T) {
+	files, err := filepath.Glob("../../testdata/sdp/*.sdp")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no fixtures: %v", err)
 	}
-	if len(s.MediaDescriptions) != 3 {
-		t.Errorf("got %d m-lines", len(s.MediaDescriptions))
+	for _, f := range files {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			raw, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := parseOffer(string(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, err := buildAnswer(o, testParams)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := sdpmodel.Parse([]byte(answer))
+			if err != nil {
+				t.Fatalf("answer does not parse: %v\n%s", err, answer)
+			}
+			if len(d.Media) != len(o.Media) {
+				t.Fatalf("answer has %d sections, offer %d", len(d.Media), len(o.Media))
+			}
+			if len(d.Bundle) != 1 {
+				t.Fatalf("bundle %v", d.Bundle)
+			}
+			active := 0
+			for i, m := range d.Media {
+				om := o.Media[i]
+				if m.Mid != om.Mid {
+					t.Errorf("section %d mid %q, offer %q", i, m.Mid, om.Mid)
+				}
+				if !om.accepted() {
+					if !m.Rejected() {
+						t.Errorf("mid %q should be rejected", m.Mid)
+					}
+					continue
+				}
+				active++
+				if m.Setup != sdpmodel.SetupPassive || !m.RTCPMux || m.ICE.Ufrag != "locU" {
+					t.Errorf("mid %q transport %+v", m.Mid, m)
+				}
+				if len(m.Codecs) != 1 || m.Codecs[0].PayloadType != om.Codec.PayloadType || m.Codecs[0].Name != om.Codec.Name {
+					t.Errorf("mid %q codecs %+v, offered %+v", m.Mid, m.Codecs, om.Codec)
+				}
+				if want := answerDirection(om.Direction); m.Direction != want {
+					t.Errorf("mid %q direction %s, want %s", m.Mid, m.Direction, want)
+				}
+				if id, ok := m.HeaderExtensionID(midExtURI); ok != (om.MidExtID != 0) || id != om.MidExtID {
+					t.Errorf("mid %q mid extension %d", m.Mid, id)
+				}
+				if (om.Simulcast != nil) != (m.Simulcast != nil) {
+					t.Errorf("mid %q simulcast offered %v, answered %v", m.Mid, om.Simulcast, m.Simulcast)
+				}
+				if m.Simulcast != nil {
+					if _, ok := m.HeaderExtensionID(ridExtURI); !ok {
+						t.Errorf("mid %q simulcast without rid extension", m.Mid)
+					}
+					if len(m.Simulcast.Recv) != len(om.Simulcast.Send) || len(m.Simulcast.Send) != 0 {
+						t.Errorf("mid %q simulcast %+v", m.Mid, m.Simulcast)
+					}
+				}
+			}
+			if active == 0 || len(d.Bundle[0]) != active {
+				t.Errorf("%d active sections, bundle %v", active, d.Bundle[0])
+			}
+			if n := strings.Count(answer, "a=candidate:"); n != 1 {
+				t.Errorf("got %d candidate lines, want 1", n)
+			}
+		})
 	}
 }
 
-func TestParseOfferErrors(t *testing.T) {
-	if _, err := parseOffer("v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"); err == nil {
-		t.Error("expected error for offer without ICE credentials")
-	}
-	if _, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "a=setup:actpass", "a=setup:passive")); err == nil {
-		t.Error("expected error for passive offer")
-	}
-	o, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "VP8", "XYZ"))
+func TestSubscribeOffer(t *testing.T) {
+	o, err := parseOffer(chromeLikeOffer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Media[1].Codec == nil || o.Media[1].Codec.PT != "102" {
-		t.Errorf("fallback codec %+v", o.Media[1].Codec)
+	c := newClient(nil, nil, o)
+	offerSDP := buildSubscribeOffer(c.tracks, testParams)
+	d, err := sdpmodel.Parse([]byte(offerSDP))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, offerSDP)
+	}
+	if len(d.Media) != 2 || len(d.Bundle) != 1 || len(d.Bundle[0]) != 2 {
+		t.Fatalf("media %d bundle %v", len(d.Media), d.Bundle)
+	}
+	for i, m := range d.Media {
+		tr := c.tracks[i]
+		if m.Mid != tr.mid || m.Direction != sdpmodel.DirectionSendOnly || m.Setup != sdpmodel.SetupActPass || !m.RTCPMux {
+			t.Errorf("section %d: %+v", i, m)
+		}
+		if len(m.Codecs) != 1 || m.Codecs[0].PayloadType != tr.outPT {
+			t.Errorf("section %d codecs %+v", i, m.Codecs)
+		}
+		if len(m.SSRCs) == 0 || m.SSRCs[0].SSRC != tr.outSSRC {
+			t.Errorf("section %d ssrcs %+v", i, m.SSRCs)
+		}
+	}
+	if c.tracks[1].forwardRID != "q" {
+		t.Errorf("forward rid %q", c.tracks[1].forwardRID)
+	}
+}
+
+func TestParseSubscribeAnswer(t *testing.T) {
+	o, _ := parseOffer(chromeLikeOffer)
+	tracks := newClient(nil, nil, o).tracks
+	answer := func(setup string) string {
+		return "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n" +
+			"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n" +
+			"m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\n"
+	}
+	creds, fp, err := parseSubscribeAnswer(answer("active"), tracks)
+	if err != nil || creds.Ufrag != "u" || fp != "sha-256 AA:BB" {
+		t.Fatalf("got %+v %q %v", creds, fp, err)
+	}
+	if _, _, err := parseSubscribeAnswer(answer("passive"), tracks); err == nil {
+		t.Error("expected error for passive answer")
 	}
 }
