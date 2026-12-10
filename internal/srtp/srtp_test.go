@@ -48,7 +48,7 @@ func testDTLSKeyedSession(t *testing.T, profile dtls.SRTPProtectionProfile) {
 	defer cancel()
 
 	type result struct {
-		s   idtls.Session
+		s   *idtls.Session
 		err error
 	}
 	res := make(chan result, 1)

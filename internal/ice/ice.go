@@ -35,23 +35,6 @@ type Credentials struct {
 	Pwd   string
 }
 
-// Transport is the server side of one ICE session.
-type Transport interface {
-	// LocalCredentials returns the local ufrag and pwd.
-	LocalCredentials() Credentials
-	// LocalCandidates returns the local candidates as SDP attribute values without the "candidate:" prefix.
-	LocalCandidates() []string
-	// OnStateChange registers a callback for connection state changes. Call it before Start.
-	OnStateChange(func(State))
-	// Start begins answering connectivity checks from the remote peer.
-	Start(remote Credentials) error
-	// AddRemoteCandidate adds a trickled remote candidate. Empty and mDNS candidates are ignored.
-	AddRemoteCandidate(candidate string) error
-	// Conn blocks until a candidate pair is selected and returns the connection over it.
-	Conn(ctx context.Context) (net.Conn, error)
-	Close() error
-}
-
 // UDPMux multiplexes all ICE sessions over one net.PacketConn.
 type UDPMux struct {
 	mux *ice.UDPMuxDefault
@@ -104,7 +87,8 @@ type Config struct {
 // gatherTimeout bounds host candidate gathering on the mux.
 const gatherTimeout = 5 * time.Second
 
-type lite struct {
+// Lite is the server side of one ICE-lite session.
+type Lite struct {
 	agent      *ice.Agent
 	local      Credentials
 	candidates []string
@@ -114,7 +98,7 @@ type lite struct {
 }
 
 // NewLite creates an ICE-lite transport in the controlled role and gathers its host candidates.
-func NewLite(cfg Config) (Transport, error) {
+func NewLite(cfg Config) (*Lite, error) {
 	if cfg.Mux == nil {
 		return nil, errors.New("ice: config has no mux")
 	}
@@ -138,7 +122,7 @@ func NewLite(cfg Config) (Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &lite{agent: agent}
+	t := &Lite{agent: agent}
 	if err := t.gather(); err != nil {
 		_ = agent.Close()
 		return nil, err
@@ -146,7 +130,7 @@ func NewLite(cfg Config) (Transport, error) {
 	return t, nil
 }
 
-func (t *lite) gather() error {
+func (t *Lite) gather() error {
 	var mu sync.Mutex
 	done := make(chan struct{})
 	if err := t.agent.OnCandidate(func(c ice.Candidate) {
@@ -184,15 +168,19 @@ func (t *lite) gather() error {
 	return nil
 }
 
-func (t *lite) LocalCredentials() Credentials { return t.local }
+// LocalCredentials returns the local ufrag and pwd.
+func (t *Lite) LocalCredentials() Credentials { return t.local }
 
-func (t *lite) LocalCandidates() []string { return t.candidates }
+// LocalCandidates returns the local candidates as SDP attribute values without the "candidate:" prefix.
+func (t *Lite) LocalCandidates() []string { return t.candidates }
 
-func (t *lite) OnStateChange(f func(State)) {
+// OnStateChange registers a callback for connection state changes. Call it before Start.
+func (t *Lite) OnStateChange(f func(State)) {
 	_ = t.agent.OnConnectionStateChange(func(s ice.ConnectionState) { f(State(strings.ToLower(s.String()))) })
 }
 
-func (t *lite) Start(remote Credentials) error {
+// Start begins answering connectivity checks from the remote peer.
+func (t *Lite) Start(remote Credentials) error {
 	conn, err := t.agent.StartAccept(remote.Ufrag, remote.Pwd)
 	if err != nil {
 		return err
@@ -203,7 +191,8 @@ func (t *lite) Start(remote Credentials) error {
 	return nil
 }
 
-func (t *lite) AddRemoteCandidate(candidate string) error {
+// AddRemoteCandidate adds a trickled remote candidate. Empty and mDNS candidates are ignored.
+func (t *Lite) AddRemoteCandidate(candidate string) error {
 	candidate = strings.TrimSpace(strings.TrimPrefix(candidate, "a="))
 	if candidate == "" {
 		return nil
@@ -218,7 +207,8 @@ func (t *lite) AddRemoteCandidate(candidate string) error {
 	return t.agent.AddRemoteCandidate(c)
 }
 
-func (t *lite) Conn(ctx context.Context) (net.Conn, error) {
+// Conn blocks until a candidate pair is selected and returns the connection over it.
+func (t *Lite) Conn(ctx context.Context) (net.Conn, error) {
 	t.mu.Lock()
 	conn := t.conn
 	t.mu.Unlock()
@@ -231,4 +221,5 @@ func (t *lite) Conn(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (t *lite) Close() error { return t.agent.Close() }
+// Close stops the ICE agent.
+func (t *Lite) Close() error { return t.agent.Close() }

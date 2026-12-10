@@ -25,12 +25,12 @@ func TestCertificateFingerprint(t *testing.T) {
 }
 
 type result struct {
-	s   Session
+	s   *Session
 	err error
 }
 
 // handshake runs Accept against a pion/dtls client over a pipe.
-func handshake(t *testing.T, remoteFingerprint func(client *Certificate) string, clientOpts ...dtls.ClientOption) (Session, *dtls.Conn, error) {
+func handshake(t *testing.T, remoteFingerprint func(client *Certificate) string, clientOpts ...dtls.ClientOption) (*Session, *dtls.Conn, error) {
 	t.Helper()
 	server, err := GenerateCertificate()
 	if err != nil {
