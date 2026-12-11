@@ -185,7 +185,7 @@ func (p *Pacer) HandleRTCP(pkts []rtcp.Packet, now time.Time)
 func (p *Pacer) Rate() uint64 // bit/s, input for layer selection
 ```
 
-The other `media` packages follow the same pattern: `simulcast` maps packets to RIDs, detects keyframes and estimates per-layer bitrates, `nack` keeps a send history and answers NACKs, `keyframe` rate-limits PLI and FIR, `feedback` builds transport-cc and CCFB reports.
+The other `media` packages follow the same pattern: `simulcast` maps packets to RIDs and detects keyframes, `nack` keeps a send history and answers NACKs, `keyframe` rate-limits PLI and FIR, `feedback` builds transport-cc and CCFB reports.
 
 ## Restricted negotiation for browsers
 

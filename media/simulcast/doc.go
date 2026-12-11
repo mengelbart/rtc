@@ -1,7 +1,5 @@
-// Package simulcast identifies simulcast layers by RID, detects keyframes and estimates per-layer
-// bitrates.
+// Package simulcast identifies simulcast layers by RID and detects keyframes.
 //
 // Resolver maps incoming packets to a RID. IsKeyframe tells whether a packet starts a keyframe.
-// Rates estimates the bitrate of each layer. Layer selection and forwarding belong to the
-// application.
+// Layer selection and forwarding belong to the application.
 package simulcast

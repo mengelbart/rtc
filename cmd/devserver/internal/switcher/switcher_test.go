@@ -251,7 +251,7 @@ func TestSwitcherSSRCChange(t *testing.T) {
 
 func TestEndToEnd(t *testing.T) {
 	res := simulcast.NewResolver(ridExt, repairedExt)
-	rates := simulcast.NewRates(time.Second)
+	rates := NewRates(time.Second)
 	s := New(simulcast.VP8, []string{"l", "h"})
 	t0 := time.Unix(1000, 0)
 
