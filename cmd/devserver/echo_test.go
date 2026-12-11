@@ -134,11 +134,11 @@ func TestSpikeEcho(t *testing.T) {
 
 	// The publisher sends a single VP8 stream as payload type 100, the subscriber offer uses 96.
 	pubClient := newTestClient(t)
-	offer := strings.ReplaceAll(pubClient.offer(t, pubFP), "96", "100")
+	tmpl := strings.ReplaceAll(chromeLikeOffer, "96", "100")
 	for _, l := range []string{"a=rid:q send\r\n", "a=rid:h send\r\n", "a=rid:f send\r\n", "a=simulcast:send q;h;f\r\n"} {
-		offer = strings.ReplaceAll(offer, l, "")
+		tmpl = strings.ReplaceAll(tmpl, l, "")
 	}
-	answer := publish(t, h, p, offer, pubClient)
+	answer := publish(t, h, p, pubClient.offerFrom(t, tmpl, pubFP), pubClient)
 
 	var subOffer string
 	select {
