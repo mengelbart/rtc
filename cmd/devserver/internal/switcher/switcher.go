@@ -8,7 +8,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-// RateSource provides the bitrate of a layer in bit/s, 0 if the layer is not active. *simulcast.Rates implements it.
+// RateSource provides the bitrate of a layer in bit/s, 0 if the layer is not active. *Rates implements it.
 type RateSource interface {
 	Bitrate(rid string, now time.Time) uint64
 }
