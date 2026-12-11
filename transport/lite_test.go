@@ -84,11 +84,11 @@ func (s *server) awaitState(t *testing.T, want transport.State) {
 	}
 }
 
-// connect starts s against a new peer and waits until both sides are connected.
-func connect(t *testing.T, s *server) *testpeer.Peer {
+// connect starts s in role against a new peer and waits until both sides are connected.
+func connect(t *testing.T, s *server, role transport.DTLSRole) *testpeer.Peer {
 	t.Helper()
 	p := testpeer.New(t)
-	connectPeer(t, s, p)
+	connectPeer(t, s, p, role)
 	return p
 }
 
@@ -149,11 +149,17 @@ func TestLocalParameters(t *testing.T) {
 }
 
 func TestMediaExchange(t *testing.T) {
+	for _, role := range []transport.DTLSRole{transport.DTLSServer, transport.DTLSClient} {
+		t.Run(role.String(), func(t *testing.T) { testMediaExchange(t, role) })
+	}
+}
+
+func testMediaExchange(t *testing.T, role transport.DTLSRole) {
 	s := newServer(t, transport.Config{Mux: newMux(t)})
 	if _, err := s.WriteRTP(rtpPacket(t, 1, 1, "x"), transport.ECNNotECT); !errors.Is(err, transport.ErrNotConnected) {
 		t.Fatalf("WriteRTP before Start: %v", err)
 	}
-	p := connect(t, s)
+	p := connect(t, s, role)
 
 	before := time.Now()
 	in := rtpPacket(t, 0xcafe, 4711, "from peer")
@@ -207,7 +213,7 @@ func TestSharedMux(t *testing.T) {
 	}
 	a := newServer(t, transport.Config{Mux: mux, Certificate: cert})
 	b := newServer(t, transport.Config{Mux: mux, Certificate: cert})
-	pa, pb := connect(t, a), connect(t, b)
+	pa, pb := connect(t, a, transport.DTLSServer), connect(t, b, transport.DTLSClient)
 	if err := pa.WriteRTP(rtpPacket(t, 1, 1, "a")); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +231,7 @@ func TestSharedMux(t *testing.T) {
 func TestClose(t *testing.T) {
 	mux := newMux(t)
 	s := newServer(t, transport.Config{Mux: mux})
-	p := connect(t, s)
+	p := connect(t, s, transport.DTLSServer)
 	remote := p.Parameters().ICEUfrag
 	if !bindingAnswered(t, mux, s.LocalParameters(), remote) {
 		t.Fatal("no binding response before Close")
@@ -243,18 +249,22 @@ func TestClose(t *testing.T) {
 	if _, err := s.WriteRTP(rtpPacket(t, 1, 1, "x"), transport.ECNNotECT); !errors.Is(err, transport.ErrClosed) {
 		t.Fatalf("WriteRTP after Close: %v", err)
 	}
-	if err := s.Start(p.Parameters()); !errors.Is(err, transport.ErrClosed) {
+	if err := s.Start(p.Parameters(), transport.DTLSServer); !errors.Is(err, transport.ErrClosed) {
 		t.Fatalf("Start after Close: %v", err)
 	}
 }
 
 func TestPeerClose(t *testing.T) {
-	s := newServer(t, transport.Config{Mux: newMux(t)})
-	p := connect(t, s)
-	if err := p.CloseDTLS(); err != nil {
-		t.Fatal(err)
+	for _, role := range []transport.DTLSRole{transport.DTLSServer, transport.DTLSClient} {
+		t.Run(role.String(), func(t *testing.T) {
+			s := newServer(t, transport.Config{Mux: newMux(t)})
+			p := connect(t, s, role)
+			if err := p.CloseDTLS(); err != nil {
+				t.Fatal(err)
+			}
+			s.awaitState(t, transport.StateClosed)
+		})
 	}
-	s.awaitState(t, transport.StateClosed)
 }
 
 func TestFingerprintMismatch(t *testing.T) {
@@ -266,7 +276,7 @@ func TestFingerprintMismatch(t *testing.T) {
 	}
 	remote := p.Parameters()
 	remote.Fingerprints = []transport.Fingerprint{other.Fingerprint()}
-	if err := s.Start(remote); err != nil {
+	if err := s.Start(remote, transport.DTLSServer); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -283,16 +293,19 @@ func TestStartValidates(t *testing.T) {
 	p := testpeer.New(t)
 	noFP := p.Parameters()
 	noFP.Fingerprints = nil
-	if err := s.Start(noFP); err == nil {
+	if err := s.Start(noFP, transport.DTLSServer); err == nil {
 		t.Fatal("Start without fingerprint succeeded")
 	}
-	if err := s.Start(transport.Parameters{Fingerprints: p.Parameters().Fingerprints}); err == nil {
+	if err := s.Start(transport.Parameters{Fingerprints: p.Parameters().Fingerprints}, transport.DTLSServer); err == nil {
 		t.Fatal("Start without ICE credentials succeeded")
 	}
-	if err := s.Start(p.Parameters()); err != nil {
+	if err := s.Start(p.Parameters(), transport.DTLSRole(7)); err == nil {
+		t.Fatal("Start with invalid role succeeded")
+	}
+	if err := s.Start(p.Parameters(), transport.DTLSServer); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(p.Parameters()); err == nil {
+	if err := s.Start(p.Parameters(), transport.DTLSServer); err == nil {
 		t.Fatal("second Start succeeded")
 	}
 }

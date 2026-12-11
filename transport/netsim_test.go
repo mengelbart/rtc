@@ -60,7 +60,7 @@ func ecnRoundTrip(t *testing.T, serverConn, clientConn net.PacketConn, imp *impa
 	}
 	s := newServer(t, transport.Config{Mux: mux})
 	p := testpeer.NewOnConn(t, clientConn)
-	connectPeer(t, s, p)
+	connectPeer(t, s, p, transport.DTLSServer)
 
 	const count = 300
 	send := func(write func(seq uint16) error) {
@@ -224,7 +224,7 @@ func TestRealSocketECN(t *testing.T) {
 	}
 	s := newServer(t, transport.Config{Mux: mux, IncludeLoopback: true})
 	p := testpeer.NewOnConn(t, client)
-	connectPeer(t, s, p)
+	connectPeer(t, s, p, transport.DTLSServer)
 
 	for i, ecn := range []transport.ECN{transport.ECNECT0, transport.ECNECT1, transport.ECNNotECT, transport.ECNECT0} {
 		seq := uint16(i + 1)
@@ -274,9 +274,10 @@ func TestMuxLeavesConnOpen(t *testing.T) {
 }
 
 // connectPeer starts s against p and waits until both sides are connected.
-func connectPeer(t *testing.T, s *server, p *testpeer.Peer) {
+// connectPeer starts s in role against p and waits until both sides are connected.
+func connectPeer(t *testing.T, s *server, p *testpeer.Peer, role transport.DTLSRole) {
 	t.Helper()
-	if err := s.Start(p.Parameters()); err != nil {
+	if err := s.Start(p.Parameters(), role); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range p.Parameters().Candidates {
@@ -286,7 +287,11 @@ func connectPeer(t *testing.T, s *server, p *testpeer.Peer) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if err := p.Connect(ctx, s.LocalParameters()); err != nil {
+	peerConnect := p.Connect
+	if role == transport.DTLSClient {
+		peerConnect = p.ConnectServer
+	}
+	if err := peerConnect(ctx, s.LocalParameters()); err != nil {
 		t.Fatal(err)
 	}
 	s.awaitState(t, transport.StateConnected)

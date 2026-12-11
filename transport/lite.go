@@ -43,8 +43,9 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// New creates an ICE-lite transport on cfg.Mux. It is the DTLS server, so the
-// remote side must take the DTLS client role (a=setup:active).
+// New creates an ICE-lite transport on cfg.Mux. Start sets its DTLS role. As
+// DTLS client it sends the ClientHello once the controlling peer nominates a
+// candidate pair.
 //
 // New gathers the host candidates before it returns. LocalParameters carries
 // all of them and OnLocalCandidate is never called.
@@ -153,12 +154,15 @@ func (t *liteTransport) LocalParameters() Parameters {
 	return p
 }
 
-func (t *liteTransport) Start(remote Parameters) error {
+func (t *liteTransport) Start(remote Parameters, role DTLSRole) error {
 	if remote.ICEUfrag == "" || remote.ICEPassword == "" {
 		return errors.New("transport: remote parameters lack ICE credentials")
 	}
 	if len(remote.Fingerprints) == 0 {
 		return errors.New("transport: remote parameters lack a fingerprint")
+	}
+	if role != DTLSServer && role != DTLSClient {
+		return fmt.Errorf("transport: invalid DTLS role %d", role)
 	}
 	t.mu.Lock()
 	switch {
@@ -184,7 +188,7 @@ func (t *liteTransport) Start(remote Parameters) error {
 	for i, fp := range remote.Fingerprints {
 		fps[i] = fp.String()
 	}
-	go t.run(fps)
+	go t.run(fps, role)
 	return nil
 }
 
@@ -338,7 +342,7 @@ func (t *liteTransport) onICEState(s ice.State) {
 
 // run connects ICE, runs the DTLS handshake, keys SRTP and waits until the
 // connection ends.
-func (t *liteTransport) run(remoteFingerprints []string) {
+func (t *liteTransport) run(remoteFingerprints []string, role DTLSRole) {
 	ctx, cancel := context.WithTimeout(t.ctx, connectTimeout)
 	defer cancel()
 	conn, err := t.ice.Conn(ctx)
@@ -357,7 +361,11 @@ func (t *liteTransport) run(remoteFingerprints []string) {
 	t.dm = dm
 	t.mu.Unlock()
 
-	d, err := dtls.Accept(ctx, dm.Endpoint(demux.KindDTLS), dtls.Config{
+	handshake := dtls.Accept
+	if role == DTLSClient {
+		handshake = dtls.Dial
+	}
+	d, err := handshake(ctx, dm.Endpoint(demux.KindDTLS), dtls.Config{
 		Certificate:        t.cert.c,
 		RemoteFingerprints: remoteFingerprints,
 		Logger:             t.log,
@@ -366,13 +374,13 @@ func (t *liteTransport) run(remoteFingerprints []string) {
 		t.fail("DTLS", err)
 		return
 	}
-	keys, err := srtp.New(d, d.SRTPProtectionProfile(), false)
+	keys, err := srtp.New(d, d.SRTPProtectionProfile(), role == DTLSClient)
 	if err != nil {
 		_ = d.Close()
 		t.fail("SRTP", err)
 		return
 	}
-	t.log.Debug("DTLS connected", "srtp_profile", fmt.Sprintf("%#04x", d.SRTPProtectionProfile()))
+	t.log.Debug("DTLS connected", "role", role, "srtp_profile", fmt.Sprintf("%#04x", d.SRTPProtectionProfile()))
 
 	t.rxMu.Lock()
 	t.rx = keys

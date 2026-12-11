@@ -186,9 +186,22 @@ func (r *pionRig) connectAndEcho() {
 }
 
 func TestPionEcho(t *testing.T) {
-	r := newPionRig(t, pionclient.Config{})
-	r.connectAndEcho()
-	r.expectNoError(100 * time.Millisecond)
+	for _, tc := range []struct {
+		name string
+		cfg  pionclient.Config
+	}{
+		{"passive", pionclient.Config{}},
+		{"active", pionclient.Config{AnswerActive: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPionRig(t, tc.cfg)
+			r.connectAndEcho()
+			if !strings.Contains(r.subAnswer, "a=setup:"+tc.name) {
+				t.Fatalf("subscribe answer without a=setup:%s", tc.name)
+			}
+			r.expectNoError(100 * time.Millisecond)
+		})
+	}
 }
 
 func TestPionSimulcastPublish(t *testing.T) {
@@ -247,11 +260,11 @@ func TestPionCandidateTypes(t *testing.T) {
 }
 
 // TestPionFixtures records the pion offers and answers under testdata/sdp when UPDATE_FIXTURES is set
-// and otherwise checks that the recorded files are still accepted or rejected as expected.
+// and otherwise checks that the recorded files are still accepted.
 func TestPionFixtures(t *testing.T) {
 	dir := filepath.Join("..", "..", "testdata", "sdp")
 	update := os.Getenv("UPDATE_FIXTURES") != ""
-	record := func(name, sdp string, valid bool) {
+	record := func(name, sdp string) {
 		path := filepath.Join(dir, name)
 		if update {
 			sdp = strings.ReplaceAll(strings.ReplaceAll(sdp, "\r\n", "\n"), "\n", "\r\n")
@@ -267,15 +280,15 @@ func TestPionFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := jsep.DefaultRules.Check(d); (err == nil) != valid {
-			t.Fatalf("%s: Check = %v, want valid=%v", name, err, valid)
+		if err := jsep.DefaultRules.Check(d); err != nil {
+			t.Fatalf("%s: Check = %v", name, err)
 		}
 	}
 	if !update {
-		record("pion-4-audio-video.sdp", "", true)
-		record("pion-4-simulcast.sdp", "", true)
-		record("answers/pion-4-subscribe.sdp", "", true)
-		record("invalid/pion-4-lite-passive-answer.sdp", "", false)
+		record("pion-4-audio-video.sdp", "")
+		record("pion-4-simulcast.sdp", "")
+		record("answers/pion-4-subscribe.sdp", "")
+		record("answers/pion-4-lite-passive-answer.sdp", "")
 		return
 	}
 	for _, tc := range []struct {
@@ -287,10 +300,10 @@ func TestPionFixtures(t *testing.T) {
 	} {
 		r := newPionRig(t, tc.cfg)
 		r.negotiate()
-		record(tc.name, r.pubOffer, true)
+		record(tc.name, r.pubOffer)
 		if tc.name == "pion-4-audio-video.sdp" {
-			record("answers/pion-4-subscribe.sdp", r.subAnswer, true)
-			c, err := pionclient.New(pionclient.Config{DefaultDTLSRole: true})
+			record("answers/pion-4-lite-passive-answer.sdp", r.subAnswer)
+			c, err := pionclient.New(pionclient.Config{AnswerActive: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -299,7 +312,7 @@ func TestPionFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			record("invalid/pion-4-lite-passive-answer.sdp", answer, false)
+			record("answers/pion-4-subscribe.sdp", answer)
 		}
 	}
 }

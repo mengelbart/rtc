@@ -107,7 +107,7 @@ func (h *spikeHandler) handlePublishOffer(p Peer, raw string, log *slog.Logger) 
 		pub.close()
 		return err
 	}
-	if err := pub.t.Start(o.Remote); err != nil {
+	if err := pub.t.Start(o.Remote, transport.DTLSServer); err != nil {
 		pub.close()
 		return err
 	}
@@ -278,7 +278,7 @@ func (c *client) addCandidate(target, candidate string) error {
 
 func (c *client) handleSubscribeAnswer(raw string) error {
 	c.log.Debug("subscribe answer\n" + raw)
-	remote, err := parseSubscribeAnswer(raw, c.subOffer)
+	remote, role, err := parseSubscribeAnswer(raw, c.subOffer)
 	if err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (c *client) handleSubscribeAnswer(raw string) error {
 	}
 	c.subStarted = true
 	c.mu.Unlock()
-	if err := c.sub.t.Start(remote); err != nil {
+	if err := c.sub.t.Start(remote, role); err != nil {
 		return err
 	}
 	go c.requestInitialKeyframes()

@@ -1,4 +1,4 @@
-// Package dtls wraps pion/dtls as the passive DTLS-SRTP endpoint of a transport.
+// Package dtls wraps pion/dtls as the DTLS-SRTP endpoint of a transport.
 package dtls
 
 import (
@@ -51,7 +51,7 @@ var srtpProtectionProfiles = []dtls.SRTPProtectionProfile{
 	dtls.SRTP_AES128_CM_HMAC_SHA1_80,
 }
 
-// Config configures a DTLS server.
+// Config configures a DTLS endpoint.
 type Config struct {
 	Certificate *Certificate
 	// RemoteFingerprints are the peer's SDP fingerprint values, e.g. "sha-256 AB:CD:...".
@@ -63,6 +63,15 @@ type Config struct {
 
 // Accept runs the server side of a DTLS handshake over conn and returns once it completes.
 func Accept(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
+	return establish(ctx, conn, cfg, false)
+}
+
+// Dial runs the client side of a DTLS handshake over conn and returns once it completes.
+func Dial(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
+	return establish(ctx, conn, cfg, true)
+}
+
+func establish(ctx context.Context, conn net.Conn, cfg Config, client bool) (*Session, error) {
 	if cfg.Certificate == nil {
 		return nil, errors.New("dtls: config has no certificate")
 	}
@@ -70,18 +79,21 @@ func Accept(ctx context.Context, conn net.Conn, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts := []dtls.ServerOption{
-		dtls.WithCertificates(cfg.Certificate.tls),
-		dtls.WithSRTPProtectionProfiles(srtpProtectionProfiles...),
-		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
-		dtls.WithClientAuth(dtls.RequireAnyClientCert),
-		dtls.WithVerifyPeerCertificate(func(raw [][]byte, _ [][]*x509.Certificate) error {
-			return verifyFingerprint(raw, want)
-		}),
-	}
-	opts = append(opts, dtls.WithLoggerFactory(pionlog.Factory(cfg.Logger)))
+	verify := dtls.WithVerifyPeerCertificate(func(raw [][]byte, _ [][]*x509.Certificate) error {
+		return verifyFingerprint(raw, want)
+	})
+	certs := dtls.WithCertificates(cfg.Certificate.tls)
+	profiles := dtls.WithSRTPProtectionProfiles(srtpProtectionProfiles...)
+	ems := dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret)
+	logs := dtls.WithLoggerFactory(pionlog.Factory(cfg.Logger))
 	pc := &packetConn{Conn: conn, raddr: conn.RemoteAddr()}
-	c, err := dtls.Server(pc, pc.raddr, opts...)
+	var c *dtls.Conn
+	if client {
+		// The peer certificate is self-signed and checked against the fingerprint only.
+		c, err = dtls.Client(pc, pc.raddr, certs, profiles, ems, logs, verify, dtls.WithInsecureSkipVerify(true))
+	} else {
+		c, err = dtls.Server(pc, pc.raddr, certs, profiles, ems, logs, verify, dtls.WithClientAuth(dtls.RequireAnyClientCert))
+	}
 	if err != nil {
 		return nil, err
 	}

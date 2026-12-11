@@ -1,5 +1,5 @@
 // Package testpeer plays the browser side of a transport in tests: a full,
-// controlling ICE agent, the DTLS client and SRTP, built from Pion libraries.
+// controlling ICE agent, DTLS in either role and SRTP, built from Pion libraries.
 package testpeer
 
 import (
@@ -127,6 +127,15 @@ func (p *Peer) Parameters() transport.Parameters {
 // Connect dials the ICE-lite side described by remote, runs the DTLS client
 // handshake and keys SRTP.
 func (p *Peer) Connect(ctx context.Context, remote transport.Parameters) error {
+	return p.connect(ctx, remote, transport.DTLSClient)
+}
+
+// ConnectServer is Connect with the peer as DTLS server.
+func (p *Peer) ConnectServer(ctx context.Context, remote transport.Parameters) error {
+	return p.connect(ctx, remote, transport.DTLSServer)
+}
+
+func (p *Peer) connect(ctx context.Context, remote transport.Parameters, role transport.DTLSRole) error {
 	for _, s := range remote.Candidates {
 		c, err := ice.UnmarshalCandidate(s)
 		if err != nil {
@@ -150,12 +159,15 @@ func (p *Peer) Connect(ctx context.Context, remote transport.Parameters) error {
 	}
 	dm := demux.NewHandler(dconn, p.handle, demux.KindDTLS)
 	ep := dm.Endpoint(demux.KindDTLS)
-	dc, err := dtls.Client(ep, ep.RemoteAddr(),
-		dtls.WithCertificates(p.cert),
-		dtls.WithSRTPProtectionProfiles(dtls.SRTP_AEAD_AES_128_GCM, dtls.SRTP_AES128_CM_HMAC_SHA1_80),
-		dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
-		dtls.WithInsecureSkipVerify(true),
-	)
+	certs := dtls.WithCertificates(p.cert)
+	profiles := dtls.WithSRTPProtectionProfiles(dtls.SRTP_AEAD_AES_128_GCM, dtls.SRTP_AES128_CM_HMAC_SHA1_80)
+	ems := dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret)
+	var dc *dtls.Conn
+	if role == transport.DTLSClient {
+		dc, err = dtls.Client(ep, ep.RemoteAddr(), certs, profiles, ems, dtls.WithInsecureSkipVerify(true))
+	} else {
+		dc, err = dtls.Server(ep, ep.RemoteAddr(), certs, profiles, ems, dtls.WithClientAuth(dtls.RequireAnyClientCert))
+	}
 	if err != nil {
 		_ = dm.Close()
 		return err
@@ -167,7 +179,7 @@ func (p *Peer) Connect(ctx context.Context, remote transport.Parameters) error {
 	profile, _ := dc.SelectedSRTPProtectionProfile()
 	state, _ := dc.ConnectionState()
 	cfg := srtp.Config{Profile: srtp.ProtectionProfile(profile)}
-	if err := cfg.ExtractSessionKeysFromDTLS(&state, true); err != nil {
+	if err := cfg.ExtractSessionKeysFromDTLS(&state, role == transport.DTLSClient); err != nil {
 		return err
 	}
 	tx, err := srtp.CreateContext(cfg.Keys.LocalMasterKey, cfg.Keys.LocalMasterSalt, cfg.Profile)

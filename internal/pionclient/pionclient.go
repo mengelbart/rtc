@@ -28,9 +28,9 @@ type Config struct {
 	MDNS bool
 	// NoAudio publishes video only.
 	NoAudio bool
-	// DefaultDTLSRole keeps pion's own choice of DTLS role when answering. Against an ICE-lite offer
-	// pion answers setup:passive, otherwise the client answers setup:active.
-	DefaultDTLSRole bool
+	// AnswerActive makes the subscriber answer setup:active, as browsers do. Otherwise pion answers
+	// an ICE-lite offer with setup:passive.
+	AnswerActive bool
 }
 
 // Client holds the publisher and subscriber connections.
@@ -75,7 +75,7 @@ func newPC(cfg Config, out chan<- webrtc.ICECandidateInit) (*webrtc.PeerConnecti
 		mode = ice.MulticastDNSModeQueryAndGather
 	}
 	se.SetICEMulticastDNSMode(mode)
-	if !cfg.DefaultDTLSRole {
+	if cfg.AnswerActive {
 		if err := se.SetAnsweringDTLSRole(webrtc.DTLSRoleClient); err != nil {
 			return nil, err
 		}

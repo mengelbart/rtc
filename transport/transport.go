@@ -53,6 +53,28 @@ func (s State) String() string {
 	return "unknown"
 }
 
+// DTLSRole is the local side's role in the DTLS handshake.
+type DTLSRole int
+
+// DTLS roles.
+const (
+	// DTLSServer waits for the remote ClientHello, for a remote a=setup:active or actpass.
+	DTLSServer DTLSRole = iota
+	// DTLSClient starts the handshake once ICE connects, for a remote a=setup:passive.
+	DTLSClient
+)
+
+// String returns "server" or "client".
+func (r DTLSRole) String() string {
+	switch r {
+	case DTLSServer:
+		return "server"
+	case DTLSClient:
+		return "client"
+	}
+	return "unknown"
+}
+
 // Fingerprint is a DTLS certificate fingerprint as carried in a=fingerprint.
 type Fingerprint struct {
 	// Algorithm is the hash function name, e.g. "sha-256".
@@ -107,7 +129,8 @@ type Packet struct {
 // Transport is one bundled ICE, DTLS and SRTP connection.
 //
 // The application puts LocalParameters into its SDP, calls Start with the
-// remote side's parameters after the offer/answer exchange, and trickles
+// remote side's parameters and the local DTLS role after the offer/answer
+// exchange, and trickles
 // candidates in both directions. Packets passed to and from the Transport are
 // plaintext RTP and RTCP, SRTP protection happens inside it.
 //
@@ -116,8 +139,8 @@ type Packet struct {
 type Transport interface {
 	// LocalParameters returns the ICE and DTLS parameters of this side.
 	LocalParameters() Parameters
-	// Start begins connecting to the remote side.
-	Start(remote Parameters) error
+	// Start begins connecting to the remote side, taking role in the DTLS handshake.
+	Start(remote Parameters, role DTLSRole) error
 	// AddRemoteCandidate adds a trickled a=candidate value of the remote side.
 	// An empty string marks the end of remote candidates.
 	AddRemoteCandidate(candidate string) error

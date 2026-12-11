@@ -207,15 +207,24 @@ func TestOfferRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckAnswer(l, ad); err != nil {
-		t.Errorf("CheckAnswer: %v", err)
+	if role, err := CheckAnswer(l, ad); err != nil || role != transport.DTLSServer {
+		t.Errorf("CheckAnswer of active answer = %v, %v, want server", role, err)
 	}
 	pd, _ := Parse(answer)
-	if err := CheckAnswer(l, pd); !errors.Is(err, ErrSetupRole) {
-		t.Errorf("CheckAnswer of passive answer = %v, want ErrSetupRole", err)
+	if role, err := CheckAnswer(l, pd); err != nil || role != transport.DTLSClient {
+		t.Errorf("CheckAnswer of passive answer = %v, %v, want client", role, err)
+	}
+	xd, _ := Parse(strings.ReplaceAll(answer, "a=setup:passive", "a=setup:actpass"))
+	if _, err := CheckAnswer(l, xd); !errors.Is(err, ErrSetupRole) {
+		t.Errorf("CheckAnswer of actpass answer = %v, want ErrSetupRole", err)
+	}
+	md, _ := Parse(answer)
+	md.Sections[1].Setup = SetupActive
+	if _, err := CheckAnswer(l, md); !errors.Is(err, ErrSetupRole) {
+		t.Errorf("CheckAnswer of mixed roles = %v, want ErrSetupRole", err)
 	}
 	ad.Sections = ad.Sections[1:]
-	if err := CheckAnswer(l, ad); !errors.Is(err, ErrIncompatible) {
+	if _, err := CheckAnswer(l, ad); !errors.Is(err, ErrIncompatible) {
 		t.Errorf("CheckAnswer with missing section = %v, want ErrIncompatible", err)
 	}
 }

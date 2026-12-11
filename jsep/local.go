@@ -42,7 +42,8 @@ func Offer(l Local) (string, error) {
 	return write(l, SetupActPass), nil
 }
 
-// Answer writes an answer to remote in the DTLS passive role. It checks that
+// Answer writes an answer to remote in the DTLS passive role, so the local
+// transport is the DTLS server. It checks that
 // l is a valid answer: the same mids and kinds in the same order, compatible
 // directions, and only offered payload types, header extension ids and rids.
 // Answer does not apply Rules, the caller checks remote first.
@@ -82,23 +83,39 @@ func Answer(remote *Description, l Local) (string, error) {
 
 // CheckAnswer checks that answer is a valid answer to the offer written from
 // offer: the same mids and kinds in the same order, the remote side in the
-// active role, compatible directions, and only offered payload types, header
-// extension ids and rids. It does not apply Rules.
-func CheckAnswer(offer Local, answer *Description) error {
+// active or passive role, compatible directions, and only offered payload
+// types, header extension ids and rids. It does not apply Rules. It returns
+// the local DTLS role, the opposite of the remote one.
+func CheckAnswer(offer Local, answer *Description) (transport.DTLSRole, error) {
 	if len(offer.Media) != len(answer.Sections) {
-		return fmt.Errorf("%w: %d m-sections, the offer has %d", ErrIncompatible, len(answer.Sections), len(offer.Media))
+		return 0, fmt.Errorf("%w: %d m-sections, the offer has %d", ErrIncompatible, len(answer.Sections), len(offer.Media))
 	}
 	var errs []error
+	var remote Setup
 	for i, s := range answer.Sections {
 		add := func(err error) { errs = append(errs, &SectionError{Index: i, Mid: s.Mid, Err: err}) }
 		for _, err := range compatible(&offer.Media[i], &s.Media) {
 			add(err)
 		}
-		if !s.Rejected && s.Setup != SetupActive {
-			add(fmt.Errorf("%w: answer to an actpass offer must be active, got %q", ErrSetupRole, s.Setup))
+		if s.Rejected {
+			continue
+		}
+		switch {
+		case s.Setup != SetupActive && s.Setup != SetupPassive:
+			add(fmt.Errorf("%w: answer to an actpass offer must be active or passive, got %q", ErrSetupRole, s.Setup))
+		case remote == "":
+			remote = s.Setup
+		case s.Setup != remote:
+			add(fmt.Errorf("%w: %q differs from %q of the bundled sections", ErrSetupRole, s.Setup, remote))
 		}
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return 0, err
+	}
+	if remote == SetupPassive {
+		return transport.DTLSClient, nil
+	}
+	return transport.DTLSServer, nil
 }
 
 // compatible checks the answer section a against the offer section o.

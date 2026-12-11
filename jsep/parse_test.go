@@ -11,17 +11,16 @@ import (
 
 const fixtures = "../testdata/sdp"
 
-// invalidFixtures maps each file in testdata/sdp/invalid to the errors DefaultRules must report.
+// invalidFixtures maps each file in testdata/sdp/invalid to the errors DefaultRules or Answer must report.
 var invalidFixtures = map[string][]error{
-	"bundle-incomplete.sdp":          {ErrNotBundled},
-	"no-bundle.sdp":                  {ErrNoBundle},
-	"no-fingerprint.sdp":             {ErrNoFingerprint},
-	"no-rtcp-mux.sdp":                {ErrNoRTCPMux},
-	"passive-setup.sdp":              {ErrSetupRole},
-	"pion-4-lite-passive-answer.sdp": {ErrSetupRole},
-	"plan-b.sdp":                     {ErrPlanB},
-	"rtp-avp.sdp":                    {ErrUnsupportedProtocol},
-	"ssrc-simulcast.sdp":             {ErrSSRCSimulcast},
+	"bundle-incomplete.sdp": {ErrNotBundled},
+	"no-bundle.sdp":         {ErrNoBundle},
+	"no-fingerprint.sdp":    {ErrNoFingerprint},
+	"no-rtcp-mux.sdp":       {ErrNoRTCPMux},
+	"passive-setup.sdp":     {ErrSetupRole},
+	"plan-b.sdp":            {ErrPlanB},
+	"rtp-avp.sdp":           {ErrUnsupportedProtocol},
+	"ssrc-simulcast.sdp":    {ErrSSRCSimulcast},
 }
 
 func readFixture(t *testing.T, path string) string {
@@ -99,7 +98,10 @@ func TestInvalidFixtures(t *testing.T) {
 			}
 			err = DefaultRules.Check(d)
 			if err == nil {
-				t.Fatal("Check succeeded")
+				_, err = Answer(d, answerLocal(d))
+			}
+			if err == nil {
+				t.Fatal("Check and Answer succeeded")
 			}
 			for _, w := range want {
 				if !errors.Is(err, w) {

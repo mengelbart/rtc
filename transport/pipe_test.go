@@ -21,10 +21,10 @@ func TestPipe(t *testing.T) {
 	if _, err := a.WriteRTP([]byte{1}, ECNNotECT); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("WriteRTP before Start: got %v, want ErrNotConnected", err)
 	}
-	if err := a.Start(b.LocalParameters()); err != nil {
+	if err := a.Start(b.LocalParameters(), DTLSServer); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Start(a.LocalParameters()); err != nil {
+	if err := b.Start(a.LocalParameters(), DTLSClient); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []State{StateConnecting, StateConnected} {
@@ -59,6 +59,34 @@ func TestPipe(t *testing.T) {
 	}
 	if _, err := a.WriteRTP([]byte{1}, ECNNotECT); !errors.Is(err, ErrClosed) {
 		t.Fatalf("WriteRTP after Close: got %v, want ErrClosed", err)
+	}
+}
+
+func TestPipeRoles(t *testing.T) {
+	for _, tc := range []struct {
+		a, b DTLSRole
+		want State
+	}{
+		{DTLSClient, DTLSServer, StateConnected},
+		{DTLSServer, DTLSClient, StateConnected},
+		{DTLSServer, DTLSServer, StateFailed},
+		{DTLSClient, DTLSClient, StateFailed},
+	} {
+		t.Run(tc.a.String()+"-"+tc.b.String(), func(t *testing.T) {
+			a, b := Pipe()
+			defer a.Close()
+			states := make(chan State, 8)
+			b.OnStateChange(func(s State) { states <- s })
+			if err := a.Start(b.LocalParameters(), tc.a); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Start(a.LocalParameters(), tc.b); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-states; got != tc.want {
+				t.Fatalf("state: got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
