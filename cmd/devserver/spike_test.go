@@ -70,11 +70,17 @@ func newTestClient(t *testing.T) *testClient {
 // offer returns chromeLikeOffer with the client's ICE credentials and fingerprint.
 func (c *testClient) offer(t *testing.T, fingerprint string) string {
 	t.Helper()
+	return c.offerFrom(t, chromeLikeOffer, fingerprint)
+}
+
+// offerFrom returns template with the client's ICE credentials and fingerprint.
+func (c *testClient) offerFrom(t *testing.T, template, fingerprint string) string {
+	t.Helper()
 	ufrag, pwd, err := c.agent.GetLocalUserCredentials()
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := strings.ReplaceAll(chromeLikeOffer, "a=ice-ufrag:remU", "a=ice-ufrag:"+ufrag)
+	o := strings.ReplaceAll(template, "a=ice-ufrag:remU", "a=ice-ufrag:"+ufrag)
 	o = strings.ReplaceAll(o, "a=ice-pwd:remotepasswordremotepassword", "a=ice-pwd:"+pwd)
 	if fingerprint != "" {
 		o = strings.ReplaceAll(o, "a=fingerprint:sha-256 11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00", "a=fingerprint:"+fingerprint)
