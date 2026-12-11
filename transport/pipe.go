@@ -12,7 +12,8 @@ const pipeQueueLen = 256
 // end are delivered to the other in order. A packet that does not fit the
 // receive queue is dropped, like a datagram.
 //
-// Both ends reach StateConnected once Start was called on each of them.
+// Both ends reach StateConnected once Start was called on each of them with
+// different DTLS roles, and StateFailed if the roles are the same.
 // Received is the write time and ECN is carried unchanged. Closing one end
 // closes both. Pipe gathers no candidates.
 func Pipe() (Transport, Transport) {
@@ -40,6 +41,7 @@ type pipeEnd struct {
 
 	// Guarded by p.mu.
 	started bool
+	role    DTLSRole
 	state   State
 	onState func(State)
 	onRTP   func(Packet)
@@ -85,7 +87,7 @@ func (e *pipeEnd) LocalParameters() Parameters {
 }
 
 // Start marks this end started and connects both ends once the peer started.
-func (e *pipeEnd) Start(Parameters) error {
+func (e *pipeEnd) Start(_ Parameters, role DTLSRole) error {
 	e.p.mu.Lock()
 	if e.state == StateClosed {
 		e.p.mu.Unlock()
@@ -96,10 +98,14 @@ func (e *pipeEnd) Start(Parameters) error {
 		return nil
 	}
 	e.started = true
+	e.role = role
 	var notify []func()
-	if e.peer.started {
+	switch {
+	case e.peer.started && e.peer.role == role:
+		notify = append(notify, e.setState(StateFailed), e.peer.setState(StateFailed))
+	case e.peer.started:
 		notify = append(notify, e.setState(StateConnected), e.peer.setState(StateConnected))
-	} else {
+	default:
 		notify = append(notify, e.setState(StateConnecting))
 	}
 	e.p.mu.Unlock()

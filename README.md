@@ -38,7 +38,7 @@ Review this list at each phase gate to avoid scope creep.
 | DTLS | `pion/dtls/v4`: DTLS 1.3, falling back to 1.2 | `dtls/v3` (DTLS 1.2 only) |
 | RTP processing | Separate packages per stage (pacer, feedback, NACK, keyframe requests, simulcast layer identification), each a plain type the application wires. Forwarding logic (rewriting, layer selection) stays in the application | Pion `interceptor` chains, or one built-in pipeline |
 | Connection topology | Application's choice. The reference SFU uses two per client: publisher (client offers), subscriber (server offers) | Fixed publisher/subscriber pair in the library |
-| ICE role | Transports are ICE-lite and DTLS server (passive). Clients are full ICE | Full ICE agent on the server |
+| ICE role | Transports are ICE-lite. DTLS server when the client offers or answers `active`, DTLS client when it answers `passive`. Clients are full ICE | Full ICE agent on the server |
 | Negotiation rules | Strict default rule set in `jsep`, replaceable by the application | Fixed rules inside the library |
 | Signaling | Out of scope. `jsep` works on SDP strings, the application moves them | Built-in signaling protocol |
 | Codecs | Chosen by the application. `jsep` ships a default list: VP8, H.264, Opus | Fixed list |
@@ -135,7 +135,7 @@ type Packet struct {
 
 type Transport interface {
     LocalParameters() Parameters        // ufrag, pwd, fingerprints, candidates
-    Start(remote Parameters) error
+    Start(remote Parameters, role DTLSRole) error
     AddRemoteCandidate(c string) error
     OnLocalCandidate(func(c string))
     OnStateChange(func(State))
@@ -167,7 +167,7 @@ type Local struct {
 
 func Offer(l Local) (string, error)
 func Answer(remote *Description, l Local) (string, error) // checks l against the offer
-func CheckAnswer(offer Local, answer *Description) error  // checks a remote answer against our offer
+func CheckAnswer(offer Local, answer *Description) (transport.DTLSRole, error) // checks a remote answer against our offer
 
 // Helpers for filling Local from an offer.
 func DefaultCodecs(Kind) []Codec
@@ -193,7 +193,7 @@ Browsers always speak JSEP and SDP. `jsep.DefaultRules` accepts only a narrow su
 
 **Default rules**
 
-- One BUNDLE group, rtcp-mux required, `a=setup:passive` on the server side.
+- One BUNDLE group, rtcp-mux required. The server answers `a=setup:passive` and offers `a=setup:actpass`. `jsep.CheckAnswer` accepts `active` or `passive` in the answer and returns the server's DTLS role for `Start`.
 - The server is ICE-lite and sends host and optional TURN/NAT-mapped candidates. Clients do the connectivity checks.
 - Codec list and payload types from the `Local` description, with RTX/NACK, transport-wide CC and a small set of header extensions (mid, rid, repaired-rid, abs-send-time or transport-cc).
 - Feedback mechanisms are a list, not a single choice, so `a=rtcp-fb` for CCFB (RFC 8888) can be offered next to `transport-cc` later.

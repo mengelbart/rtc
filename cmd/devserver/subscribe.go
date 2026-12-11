@@ -69,26 +69,27 @@ func subscribeOffer(tracks []*track, p transport.Parameters) jsep.Local {
 }
 
 // parseSubscribeAnswer checks the browser's answer to the subscriber offer and returns its ICE
-// credentials and DTLS fingerprints.
-func parseSubscribeAnswer(raw string, offer jsep.Local) (transport.Parameters, error) {
+// credentials and DTLS fingerprints, and the server's DTLS role.
+func parseSubscribeAnswer(raw string, offer jsep.Local) (transport.Parameters, transport.DTLSRole, error) {
 	d, err := jsep.Parse(raw)
 	if err != nil {
-		return transport.Parameters{}, fmt.Errorf("parse subscribe answer: %w", err)
+		return transport.Parameters{}, 0, fmt.Errorf("parse subscribe answer: %w", err)
 	}
 	if err := jsep.DefaultRules.Check(d); err != nil {
-		return transport.Parameters{}, fmt.Errorf("subscribe answer: %w", err)
+		return transport.Parameters{}, 0, fmt.Errorf("subscribe answer: %w", err)
 	}
-	if err := jsep.CheckAnswer(offer, d); err != nil {
-		return transport.Parameters{}, fmt.Errorf("subscribe answer: %w", err)
+	role, err := jsep.CheckAnswer(offer, d)
+	if err != nil {
+		return transport.Parameters{}, 0, fmt.Errorf("subscribe answer: %w", err)
 	}
 	for _, s := range d.Sections {
 		if s.Rejected {
-			return transport.Parameters{}, fmt.Errorf("subscribe answer rejects mid %q", s.Mid)
+			return transport.Parameters{}, 0, fmt.Errorf("subscribe answer rejects mid %q", s.Mid)
 		}
 	}
 	remote := d.Transport()
 	if len(remote.Fingerprints) == 0 {
-		return remote, errors.New("subscribe answer has no media")
+		return remote, 0, errors.New("subscribe answer has no media")
 	}
-	return remote, nil
+	return remote, role, nil
 }

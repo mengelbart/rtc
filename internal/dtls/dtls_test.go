@@ -185,3 +185,81 @@ func TestAcceptAnyFingerprint(t *testing.T) {
 		t.Fatal("session not done after peer close")
 	}
 }
+
+// dial runs Dial against a pion/dtls server over a pipe.
+func dial(t *testing.T, remoteFingerprint func(server *Certificate) string) (*Session, *dtls.Conn, error) {
+	t.Helper()
+	server, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := dpipe.Pipe()
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pc := &packetConn{Conn: b, raddr: b.RemoteAddr()}
+	c, err := dtls.Server(pc, pc.raddr,
+		dtls.WithCertificates(server.tls),
+		dtls.WithSRTPProtectionProfiles(dtls.SRTP_AES128_CM_HMAC_SHA1_80),
+		dtls.WithClientAuth(dtls.RequireAnyClientCert),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- c.HandshakeContext(ctx) }()
+
+	s, err := Dial(ctx, a, Config{Certificate: client, RemoteFingerprints: []string{remoteFingerprint(server)}})
+	if err != nil {
+		return nil, nil, err
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := <-serverErr; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+	return s, c, nil
+}
+
+func TestDial(t *testing.T) {
+	s, c, err := dial(t, func(server *Certificate) string { return server.Fingerprint() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := s.SRTPProtectionProfile(); p != uint16(dtls.SRTP_AES128_CM_HMAC_SHA1_80) {
+		t.Fatalf("profile %#x", p)
+	}
+	clientKeys, err := s.ExportKeyingMaterial("EXTRACTOR-dtls_srtp", nil, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ok := c.ConnectionState()
+	if !ok {
+		t.Fatal("no server state")
+	}
+	serverKeys, err := state.ExportKeyingMaterial("EXTRACTOR-dtls_srtp", nil, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(serverKeys, clientKeys) {
+		t.Fatal("exported keys differ")
+	}
+}
+
+func TestDialFingerprintMismatch(t *testing.T) {
+	_, _, err := dial(t, func(*Certificate) string {
+		other, err := GenerateCertificate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return other.Fingerprint()
+	})
+	if err == nil {
+		t.Fatal("handshake succeeded with wrong fingerprint")
+	}
+}

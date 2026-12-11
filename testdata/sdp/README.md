@@ -26,7 +26,7 @@ Files are stored with CRLF line endings, as browsers produce them.
 | `pion-4-audio-video.sdp` | pion/webrtc v4 publisher offer, opus and VP8 with RTX, trickle (no candidates), audio without mid extension |
 | `pion-4-simulcast.sdp` | pion/webrtc v4 offer with rids `q`, `h`, `f`, `a=simulcast` and per-layer `a=ssrc` lines |
 | `answers/pion-4-subscribe.sdp` | pion/webrtc v4 answer to the devserver's subscribe offer (`setup:active`) |
-| `invalid/pion-4-lite-passive-answer.sdp` | Default pion/webrtc answer to an ICE-lite offer: `setup:passive` |
+| `answers/pion-4-lite-passive-answer.sdp` | Default pion/webrtc answer to an ICE-lite offer: `setup:passive` |
 | `invalid/no-bundle.sdp` | No `a=group:BUNDLE` |
 | `invalid/bundle-incomplete.sdp` | Video section outside the BUNDLE group |
 | `invalid/no-rtcp-mux.sdp` | No `a=rtcp-mux` |

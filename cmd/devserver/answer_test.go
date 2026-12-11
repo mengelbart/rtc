@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,8 +110,12 @@ func TestParseOfferErrors(t *testing.T) {
 	if _, err := parseOffer("v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"); err == nil {
 		t.Error("expected error for offer without media")
 	}
-	if _, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "a=setup:actpass", "a=setup:passive")); err == nil {
-		t.Error("expected error for passive offer")
+	passive, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "a=setup:actpass", "a=setup:passive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildAnswer(passive, testParams); !errors.Is(err, jsep.ErrSetupRole) {
+		t.Errorf("answer to passive offer: %v, want ErrSetupRole", err)
 	}
 	o, err := parseOffer(strings.ReplaceAll(chromeLikeOffer, "VP8", "XYZ"))
 	if err != nil {
@@ -281,11 +286,14 @@ func TestParseSubscribeAnswer(t *testing.T) {
 			"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n" +
 			"m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\n"
 	}
-	remote, err := parseSubscribeAnswer(answer("active"), offer)
-	if err != nil || remote.ICEUfrag != "u" || len(remote.Fingerprints) != 1 || remote.Fingerprints[0] != (transport.Fingerprint{Algorithm: "sha-256", Value: "AA:BB"}) {
-		t.Fatalf("got %+v %v", remote, err)
+	remote, role, err := parseSubscribeAnswer(answer("active"), offer)
+	if err != nil || role != transport.DTLSServer || remote.ICEUfrag != "u" || len(remote.Fingerprints) != 1 || remote.Fingerprints[0] != (transport.Fingerprint{Algorithm: "sha-256", Value: "AA:BB"}) {
+		t.Fatalf("got %+v %v %v", remote, role, err)
 	}
-	if _, err := parseSubscribeAnswer(answer("passive"), offer); err == nil {
-		t.Error("expected error for passive answer")
+	if _, role, err := parseSubscribeAnswer(answer("passive"), offer); err != nil || role != transport.DTLSClient {
+		t.Errorf("passive answer: role %v, err %v", role, err)
+	}
+	if _, _, err := parseSubscribeAnswer(answer("actpass"), offer); err == nil {
+		t.Error("expected error for actpass answer")
 	}
 }

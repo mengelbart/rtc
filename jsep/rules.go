@@ -19,7 +19,7 @@ var (
 	ErrUnsupportedProtocol = errors.New("unsupported transport protocol")
 	ErrNoICECredentials    = errors.New("missing ICE ufrag or pwd")
 	ErrNoFingerprint       = errors.New("missing DTLS fingerprint")
-	ErrSetupRole           = errors.New("setup role must be actpass or active")
+	ErrSetupRole           = errors.New("invalid DTLS setup role")
 	ErrTransportMismatch   = errors.New("bundled m-sections differ in ICE credentials or fingerprints")
 	ErrPlanB               = errors.New("plan-b: more than one media source in one m-section")
 	ErrSSRCSimulcast       = errors.New("legacy SSRC simulcast (ssrc-group SIM)")
@@ -53,8 +53,9 @@ func (f RulesFunc) Check(d *Description) error { return f(d) }
 
 // DefaultRules accepts the restricted subset browsers are expected to send to
 // a DTLS passive server: a single BUNDLE group covering every accepted
-// section, rtcp-mux, DTLS-SRTP or SCTP over DTLS, the remote side in the
-// actpass or active role, unified plan and RID-based simulcast only.
+// section, rtcp-mux, DTLS-SRTP or SCTP over DTLS, a DTLS role of actpass,
+// active or passive, unified plan and RID-based simulcast only. Answer and
+// CheckAnswer check which role fits an offer or an answer.
 var DefaultRules Rules = RulesFunc(checkDefault)
 
 func checkDefault(d *Description) error {
@@ -129,7 +130,7 @@ func checkSection(s *Section) []error {
 	if len(s.Fingerprints) == 0 {
 		errs = append(errs, ErrNoFingerprint)
 	}
-	if s.Setup != SetupActPass && s.Setup != SetupActive {
+	if s.Setup != SetupActPass && s.Setup != SetupActive && s.Setup != SetupPassive {
 		errs = append(errs, fmt.Errorf("%w: got %q", ErrSetupRole, s.Setup))
 	}
 	return errs
