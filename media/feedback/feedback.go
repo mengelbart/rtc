@@ -27,7 +27,7 @@ const (
 
 // Defaults of Config.
 const (
-	DefaultInterval   = 100 * time.Millisecond
+	DefaultInterval   = 50 * time.Millisecond
 	DefaultMaxPackets = 500
 	DefaultMaxSize    = 1200
 )
