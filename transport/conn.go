@@ -28,7 +28,7 @@ const (
 	receiveMTU = 1500
 )
 
-// Config configures a Transport created by New.
+// Config configures a Conn created by New.
 type Config struct {
 	// Mux carries the transport's packets. Required.
 	Mux *Mux
@@ -43,7 +43,7 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// New creates an ICE-lite transport on cfg.Mux. Start sets its DTLS role. As
+// New creates an ICE-lite Conn on cfg.Mux. Start sets its DTLS role. As
 // DTLS client it sends the ClientHello once the controlling peer nominates a
 // candidate pair.
 //
@@ -54,7 +54,7 @@ type Config struct {
 // Packet.ECN is the codepoint of the received IP packet and WriteRTP sends
 // with its ecn argument, both only if Mux.ECNSupported reports true. Otherwise
 // Packet.ECN is ECNNotECT and WriteRTP ignores ecn.
-func New(cfg Config) (Transport, error) {
+func New(cfg Config) (*Conn, error) {
 	if cfg.Mux == nil {
 		return nil, errors.New("transport: config has no mux")
 	}
@@ -83,7 +83,7 @@ func New(cfg Config) (Transport, error) {
 	}
 	creds := it.LocalCredentials()
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &liteTransport{
+	t := &Conn{
 		log:  log,
 		ice:  it,
 		cert: cert,
@@ -110,7 +110,16 @@ type pendingPacket struct {
 	meta sock.Meta
 }
 
-type liteTransport struct {
+// Conn is one bundled ICE, DTLS and SRTP connection.
+//
+// The application puts LocalParameters into its SDP, calls Start with the
+// remote side's parameters and the local DTLS role after the offer/answer
+// exchange, and trickles candidates in both directions. Packets passed to and
+// from the Conn are plaintext RTP and RTCP, SRTP protection happens inside it.
+//
+// Callbacks may run on any goroutine. Setting a callback replaces the
+// previous one.
+type Conn struct {
 	log    *slog.Logger
 	ice    *ice.Lite
 	cert   *Certificate
@@ -147,14 +156,16 @@ type liteTransport struct {
 	teardownOnce sync.Once
 }
 
-func (t *liteTransport) LocalParameters() Parameters {
+// LocalParameters returns the ICE and DTLS parameters of this side.
+func (t *Conn) LocalParameters() Parameters {
 	p := t.local
 	p.Fingerprints = slices.Clone(p.Fingerprints)
 	p.Candidates = slices.Clone(p.Candidates)
 	return p
 }
 
-func (t *liteTransport) Start(remote Parameters, role DTLSRole) error {
+// Start begins connecting to the remote side, taking role in the DTLS handshake.
+func (t *Conn) Start(remote Parameters, role DTLSRole) error {
 	if remote.ICEUfrag == "" || remote.ICEPassword == "" {
 		return errors.New("transport: remote parameters lack ICE credentials")
 	}
@@ -192,7 +203,9 @@ func (t *liteTransport) Start(remote Parameters, role DTLSRole) error {
 	return nil
 }
 
-func (t *liteTransport) AddRemoteCandidate(candidate string) error {
+// AddRemoteCandidate adds a trickled a=candidate value of the remote side.
+// An empty string marks the end of remote candidates.
+func (t *Conn) AddRemoteCandidate(candidate string) error {
 	t.mu.Lock()
 	closed := t.state == StateClosed
 	t.mu.Unlock()
@@ -202,36 +215,44 @@ func (t *liteTransport) AddRemoteCandidate(candidate string) error {
 	return t.ice.AddRemoteCandidate(candidate)
 }
 
-func (t *liteTransport) OnLocalCandidate(func(string)) {}
+// OnLocalCandidate sets the callback for gathered local candidates. Conn
+// gathers all candidates in New, so it is never called.
+func (t *Conn) OnLocalCandidate(func(string)) {}
 
-func (t *liteTransport) OnStateChange(h func(State)) {
+// OnStateChange sets the callback for connection state changes.
+func (t *Conn) OnStateChange(h func(State)) {
 	t.mu.Lock()
 	t.onState = h
 	t.mu.Unlock()
 }
 
-func (t *liteTransport) OnRTP(h func(Packet)) {
+// OnRTP sets the callback for received, decrypted RTP packets.
+func (t *Conn) OnRTP(h func(Packet)) {
 	t.mu.Lock()
 	t.onRTP = h
 	t.mu.Unlock()
 }
 
-func (t *liteTransport) OnRTCP(h func(Packet)) {
+// OnRTCP sets the callback for received, decrypted compound RTCP packets.
+func (t *Conn) OnRTCP(h func(Packet)) {
 	t.mu.Lock()
 	t.onRTCP = h
 	t.mu.Unlock()
 }
 
-func (t *liteTransport) WriteRTP(pkt []byte, ecn ECN) (time.Time, error) {
+// WriteRTP protects and sends one marshaled RTP packet with codepoint ecn
+// and returns the time it was handed to the socket.
+func (t *Conn) WriteRTP(pkt []byte, ecn ECN) (sent time.Time, err error) {
 	return t.write(pkt, (*srtp.Context).EncryptRTP, ecn)
 }
 
-func (t *liteTransport) WriteRTCP(pkt []byte) error {
+// WriteRTCP protects and sends one marshaled compound RTCP packet.
+func (t *Conn) WriteRTCP(pkt []byte) error {
 	_, err := t.write(pkt, (*srtp.Context).EncryptRTCP, ECNNotECT)
 	return err
 }
 
-func (t *liteTransport) write(pkt []byte, encrypt func(*srtp.Context, []byte, []byte) ([]byte, error), ecn ECN) (time.Time, error) {
+func (t *Conn) write(pkt []byte, encrypt func(*srtp.Context, []byte, []byte) ([]byte, error), ecn ECN) (time.Time, error) {
 	t.mu.Lock()
 	state, tx, conn := t.state, t.tx, t.conn
 	t.mu.Unlock()
@@ -257,7 +278,8 @@ func (t *liteTransport) write(pkt []byte, encrypt func(*srtp.Context, []byte, []
 	return time.Now(), nil
 }
 
-func (t *liteTransport) Close() error {
+// Close shuts the connection down and moves it to StateClosed.
+func (t *Conn) Close() error {
 	t.mu.Lock()
 	if t.state == StateClosed {
 		t.mu.Unlock()
@@ -270,7 +292,7 @@ func (t *liteTransport) Close() error {
 }
 
 // setState moves to s and queues the state callback. The caller holds mu.
-func (t *liteTransport) setState(s State) {
+func (t *Conn) setState(s State) {
 	if t.state == s {
 		return
 	}
@@ -288,7 +310,7 @@ func (t *liteTransport) setState(s State) {
 func terminal(s State) bool { return s == StateFailed || s == StateClosed }
 
 // fail moves to StateFailed and releases the connection.
-func (t *liteTransport) fail(stage string, err error) {
+func (t *Conn) fail(stage string, err error) {
 	t.mu.Lock()
 	if terminal(t.state) {
 		t.mu.Unlock()
@@ -301,7 +323,7 @@ func (t *liteTransport) fail(stage string, err error) {
 	go t.teardown()
 }
 
-func (t *liteTransport) teardown() {
+func (t *Conn) teardown() {
 	t.teardownOnce.Do(func() {
 		t.cancel()
 		t.mu.Lock()
@@ -318,7 +340,7 @@ func (t *liteTransport) teardown() {
 	})
 }
 
-func (t *liteTransport) onICEState(s ice.State) {
+func (t *Conn) onICEState(s ice.State) {
 	t.log.Debug("ICE state", "state", s)
 	switch s {
 	case ice.StateConnected, ice.StateCompleted:
@@ -342,7 +364,7 @@ func (t *liteTransport) onICEState(s ice.State) {
 
 // run connects ICE, runs the DTLS handshake, keys SRTP and waits until the
 // connection ends.
-func (t *liteTransport) run(remoteFingerprints []string, role DTLSRole) {
+func (t *Conn) run(remoteFingerprints []string, role DTLSRole) {
 	ctx, cancel := context.WithTimeout(t.ctx, connectTimeout)
 	defer cancel()
 	conn, err := t.ice.Conn(ctx)
@@ -418,7 +440,7 @@ func (t *liteTransport) run(remoteFingerprints []string, role DTLSRole) {
 }
 
 // handle receives the SRTP and SRTCP packets of the connection.
-func (t *liteTransport) handle(kind demux.Kind, b []byte, _ time.Time) {
+func (t *Conn) handle(kind demux.Kind, b []byte, _ time.Time) {
 	if kind != demux.KindRTP && kind != demux.KindRTCP {
 		return
 	}
@@ -435,7 +457,7 @@ func (t *liteTransport) handle(kind demux.Kind, b []byte, _ time.Time) {
 }
 
 // deliver decrypts one packet and passes it to its callback. The caller holds rxMu.
-func (t *liteTransport) deliver(kind demux.Kind, b []byte, meta sock.Meta) {
+func (t *Conn) deliver(kind demux.Kind, b []byte, meta sock.Meta) {
 	decrypt := (*srtp.Context).DecryptRTP
 	if kind == demux.KindRTCP {
 		decrypt = (*srtp.Context).DecryptRTCP

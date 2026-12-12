@@ -34,7 +34,7 @@ const maxBackoff = 4
 // ErrQueueFull is returned by Enqueue if the queue holds MaxQueue packets.
 var ErrQueueFull = errors.New("pacer: queue full")
 
-// WriteFunc sends one marshaled RTP packet, usually transport.Transport.WriteRTP.
+// WriteFunc sends one marshaled RTP packet, usually (*transport.Conn).WriteRTP.
 // The packet is only valid until it returns.
 type WriteFunc func(packet []byte, ecn transport.ECN) (sent time.Time, err error)
 

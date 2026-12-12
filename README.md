@@ -74,7 +74,7 @@ The reference SFU is an example of how to build an SFU on these packages, not a 
 
 The three layers do not import each other, except that `jsep` reads and writes `transport.Parameters` and `media/pacer` uses `transport.ECN` and `transport.ErrClosed`. Each Pion library is wrapped behind a small internal interface and its version is pinned.
 
-- **`transport`** bundles the session setup: one ICE-lite, DTLS and SRTP connection per `Transport`, many of them on one `Mux`. It exposes the local and remote ICE/DTLS parameters for SDP, trickled candidates, state, and plaintext RTP and RTCP. It knows nothing about tracks, m-sections or codecs.
+- **`transport`** bundles the session setup: one ICE-lite, DTLS and SRTP connection per `Conn`, many of them on one `Mux`. `Conn` is a concrete type, consumers that need a fake declare their own small interface. It exposes the local and remote ICE/DTLS parameters for SDP, trickled candidates, state, and plaintext RTP and RTCP. It knows nothing about tracks, m-sections or codecs.
 - **`jsep`** is stateless. It parses and validates a remote description against a rule set, and builds an offer or answer from a plain struct the application fills: mids, directions, codecs, extensions, SSRCs, RIDs, simulcast and msid. It keeps no signaling state and no offer queue.
 - **`media/...`** are independent packet-level parts. Each takes packets and time as input and returns packets or decisions. None of them owns a goroutine, a transport or a socket unless its doc says so.
 
@@ -98,7 +98,7 @@ webrtc-go uses the `cca` core module (standard library only) and `cca/pion/rtcpf
 
 | Path | Contents |
 | --- | --- |
-| `transport/` | `Mux`, `Transport`, `Pipe` for tests without a network |
+| `transport/` | `Mux`, `Conn` |
 | `jsep/` | SDP parsing, validation rules, offer and answer generation |
 | `media/` | One package per RTP stage: `pacer`, `feedback`, `nack`, `simulcast`, `keyframe` |
 | `internal/` | Wrappers around each Pion library and other internals |
@@ -129,8 +129,6 @@ type Config struct {
     Logger          *slog.Logger
 }
 
-func New(cfg Config) (Transport, error)
-
 // Packet is a received, decrypted RTP or RTCP packet.
 type Packet struct {
     Data     []byte    // valid until the callback returns
@@ -138,21 +136,21 @@ type Packet struct {
     ECN      ECN
 }
 
-type Transport interface {
-    LocalParameters() Parameters        // ufrag, pwd, fingerprints, candidates
-    Start(remote Parameters, role DTLSRole) error
-    AddRemoteCandidate(c string) error
-    OnLocalCandidate(func(c string))
-    OnStateChange(func(State))
-    OnRTP(func(Packet))
-    OnRTCP(func(Packet))
-    WriteRTP(pkt []byte, ecn ECN) (sent time.Time, err error)
-    WriteRTCP(pkt []byte) error
-    Close() error
-}
+// Conn is one bundled ICE, DTLS and SRTP connection.
+type Conn struct{ /* unexported */ }
 
-// Pipe returns an in-memory pair for tests.
-func Pipe() (Transport, Transport)
+func New(cfg Config) (*Conn, error)
+
+func (c *Conn) LocalParameters() Parameters // ufrag, pwd, fingerprints, candidates
+func (c *Conn) Start(remote Parameters, role DTLSRole) error
+func (c *Conn) AddRemoteCandidate(cand string) error
+func (c *Conn) OnLocalCandidate(func(cand string))
+func (c *Conn) OnStateChange(func(State))
+func (c *Conn) OnRTP(func(Packet))
+func (c *Conn) OnRTCP(func(Packet))
+func (c *Conn) WriteRTP(pkt []byte, ecn ECN) (sent time.Time, err error)
+func (c *Conn) WriteRTCP(pkt []byte) error
+func (c *Conn) Close() error
 ```
 
 ```go
@@ -184,7 +182,7 @@ func MatchHeaderExtensions(offered, supported []HeaderExtension) []HeaderExtensi
 ```go
 package pacer   // media/pacer
 
-type WriteFunc func(pkt []byte, ecn transport.ECN) (sent time.Time, err error) // Transport.WriteRTP
+type WriteFunc func(pkt []byte, ecn transport.ECN) (sent time.Time, err error) // (*transport.Conn).WriteRTP
 
 // New returns a send queue. A nil ctrl sends unpaced.
 func New(ctrl rtpcc.NewControllerFunc, write WriteFunc, opts Options) *Pacer
@@ -234,7 +232,7 @@ Other applications may use one sendrecv transport, client-offered receive transp
 A phase ends only when its gate passes in real browsers (Chrome, Firefox). Safari is untested, since testing it needs a Mac. From phase 3 on, the gate also requires a full-ICE `pion/webrtc` client.
 
 1. **Spike:** UDP mux plus ICE-lite, DTLS passive, SRTP keyed from the DTLS handshake, one RTP track echoed back.
-2. **Public transport and negotiation:** `transport` with `Mux`, receive time and ECN, `Pipe`. `jsep` parser, rules, offer and answer generation, trickle candidates. Gate: the devserver echoes a browser track over a server-offered second transport, using only public packages.
+2. **Public transport and negotiation:** `transport` with `Mux`, receive time and ECN. `jsep` parser, rules, offer and answer generation, trickle candidates. Gate: the devserver echoes a browser track over a server-offered second transport, using only public packages.
 3. **Media parts and reference SFU:** `simulcast`, `keyframe`, `nack`, `pacer` with `cca`, `feedback` for transport-cc. The reference SFU in `cmd/devserver` composes them, with its own rewriting and layer selection. Also:
    - caller-supplied `net.PacketConn` for the mux, tested over [`mengelbart/netsim`](https://github.com/mengelbart/netsim)
    - tested interop with a full-ICE `pion/webrtc` client
@@ -260,7 +258,6 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox). Safar
 
 - Real browser offers and answers are recorded as fixtures under `testdata/` and replayed in `jsep` unit tests.
 - Each `media` package is unit-tested with synthetic packets and a fake clock.
-- `transport.Pipe` runs composed setups without a network.
 - Chrome and Firefox smoke tests (headless where possible) run against the reference SFU: publish, subscribe and layer switching.
 - A full-ICE `pion/webrtc` client runs the same tests against the ICE-lite server in CI.
 - Packet-loss and bandwidth-limit tests run in-process over `netsim` PacketConns (with ECN), plus network shaping for browser tests. They are added early, since most defects only show under impairment.

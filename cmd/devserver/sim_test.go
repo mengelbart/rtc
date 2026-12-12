@@ -22,7 +22,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-// simTransport is an unencrypted transport.Transport over a netsim connection.
+// simTransport is an unencrypted transportConn over a netsim connection.
 type simTransport struct {
 	conn   *netsim.PacketConn
 	remote net.Addr
@@ -66,7 +66,6 @@ func (s *simTransport) read() {
 func isRTCP(b []byte) bool { return len(b) > 1 && b[1] >= 192 && b[1] <= 223 }
 
 func (s *simTransport) AddRemoteCandidate(string) error { return nil }
-func (s *simTransport) OnLocalCandidate(func(string))   {}
 
 func (s *simTransport) OnStateChange(h func(transport.State)) {
 	s.mu.Lock()
@@ -258,7 +257,7 @@ func runSim(t *testing.T, controller string, duration time.Duration, capacities 
 		add(c)
 	}
 	next := 0
-	s := newSFU(slog.New(slog.DiscardHandler), func(*slog.Logger) (transport.Transport, error) {
+	s := newSFU(slog.New(slog.DiscardHandler), func(*slog.Logger) (transportConn, error) {
 		next++
 		return transports[next-1], nil
 	}, newController(controller))

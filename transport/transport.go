@@ -1,7 +1,5 @@
 // Package transport bundles WebRTC session setup: one ICE, DTLS and SRTP
-// connection per Transport, carrying plaintext RTP and RTCP.
-//
-// Pipe provides an in-memory pair for tests without a network.
+// connection per Conn, carrying plaintext RTP and RTCP.
 package transport
 
 import (
@@ -15,10 +13,10 @@ var ErrNotConnected = errors.New("transport: not connected")
 // ErrClosed is returned by operations on a closed transport.
 var ErrClosed = errors.New("transport: closed")
 
-// State is the connection state of a Transport.
+// State is the connection state of a Conn.
 type State int
 
-// Transport states.
+// Conn states.
 const (
 	// StateNew is the state before Start.
 	StateNew State = iota
@@ -124,39 +122,4 @@ type Packet struct {
 	Received time.Time
 	// ECN is the codepoint of the IP packet that carried it.
 	ECN ECN
-}
-
-// Transport is one bundled ICE, DTLS and SRTP connection.
-//
-// The application puts LocalParameters into its SDP, calls Start with the
-// remote side's parameters and the local DTLS role after the offer/answer
-// exchange, and trickles
-// candidates in both directions. Packets passed to and from the Transport are
-// plaintext RTP and RTCP, SRTP protection happens inside it.
-//
-// Callbacks may run on any goroutine. Setting a callback replaces the
-// previous one.
-type Transport interface {
-	// LocalParameters returns the ICE and DTLS parameters of this side.
-	LocalParameters() Parameters
-	// Start begins connecting to the remote side, taking role in the DTLS handshake.
-	Start(remote Parameters, role DTLSRole) error
-	// AddRemoteCandidate adds a trickled a=candidate value of the remote side.
-	// An empty string marks the end of remote candidates.
-	AddRemoteCandidate(candidate string) error
-	// OnLocalCandidate sets the callback for gathered local candidates.
-	OnLocalCandidate(func(candidate string))
-	// OnStateChange sets the callback for connection state changes.
-	OnStateChange(func(State))
-	// OnRTP sets the callback for received, decrypted RTP packets.
-	OnRTP(func(Packet))
-	// OnRTCP sets the callback for received, decrypted compound RTCP packets.
-	OnRTCP(func(Packet))
-	// WriteRTP protects and sends one marshaled RTP packet with codepoint ecn
-	// and returns the time it was handed to the socket.
-	WriteRTP(packet []byte, ecn ECN) (sent time.Time, err error)
-	// WriteRTCP protects and sends one marshaled compound RTCP packet.
-	WriteRTCP(packet []byte) error
-	// Close shuts the transport down and moves it to StateClosed.
-	Close() error
 }

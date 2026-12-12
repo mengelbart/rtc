@@ -17,7 +17,7 @@ type MuxConfig struct {
 }
 
 // Mux multiplexes the ICE, DTLS and SRTP traffic of many transports over one
-// UDP socket. Transports are told apart by ICE username and remote address.
+// UDP socket. Conns are told apart by ICE username and remote address.
 type Mux struct {
 	m    *ice.UDPMux
 	sock *sock.Conn
@@ -28,7 +28,7 @@ type Mux struct {
 // runs and writes to it from the transports. Close stops the mux but leaves
 // conn open, the caller closes it.
 //
-// Transports on the mux advertise the local address of conn, or
+// Conns on the mux advertise the local address of conn, or
 // Config.PublicAddrs. ECN is read and written on a *net.UDPConn on Linux and
 // on netsim PacketConns. Other conns, and other platforms, use ECNNotECT.
 func NewMux(conn net.PacketConn, cfg MuxConfig) (*Mux, error) {
@@ -65,7 +65,7 @@ func (m *Mux) ECNSupported() bool { return m.sock.ECNSupported() }
 // LocalAddr returns the local address of the socket.
 func (m *Mux) LocalAddr() net.Addr { return m.m.LocalAddr() }
 
-// Close closes the mux. Transports on it stop receiving. It closes the socket
+// Close closes the mux. Conns on it stop receiving. It closes the socket
 // only if the mux opened it with ListenMux.
 func (m *Mux) Close() error { return m.m.Close() }
 
