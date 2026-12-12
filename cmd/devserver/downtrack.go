@@ -11,9 +11,9 @@ import (
 	"github.com/mengelbart/webrtc-go/cmd/devserver/internal/rewrite"
 	"github.com/mengelbart/webrtc-go/cmd/devserver/internal/switcher"
 	"github.com/mengelbart/webrtc-go/jsep"
+	"github.com/mengelbart/webrtc-go/media/keyframe"
 	"github.com/mengelbart/webrtc-go/media/nack"
 	"github.com/mengelbart/webrtc-go/media/pacer"
-	"github.com/mengelbart/webrtc-go/media/simulcast"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
@@ -55,7 +55,7 @@ func newDownTrack(log *slog.Logger, t *track, conn *connection) *downTrack {
 	clock := uint32(outAudioClock)
 	if t.kind == jsep.KindVideo {
 		clock = outVideoClock
-		d.switcher = switcher.New(simulcast.VP8, t.rids)
+		d.switcher = switcher.New(keyframe.VP8, t.rids)
 	}
 	d.rewriter = rewrite.New(d.ssrc, clock)
 	return d

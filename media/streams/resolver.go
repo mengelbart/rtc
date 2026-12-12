@@ -1,4 +1,4 @@
-package simulcast
+package streams
 
 import (
 	"sync"

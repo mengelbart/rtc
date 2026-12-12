@@ -12,7 +12,7 @@ import (
 	"github.com/mengelbart/webrtc-go/media/feedback"
 	"github.com/mengelbart/webrtc-go/media/keyframe"
 	"github.com/mengelbart/webrtc-go/media/nack"
-	"github.com/mengelbart/webrtc-go/media/simulcast"
+	"github.com/mengelbart/webrtc-go/media/streams"
 	"github.com/mengelbart/webrtc-go/transport"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -37,7 +37,7 @@ type publisher struct {
 	log       *slog.Logger
 	conn      *connection
 	tracks    []*track
-	resolver  *simulcast.Resolver
+	resolver  *streams.Resolver
 	onRTPHook func(hdr *rtp.Header, size int)
 	// rtpLog rate-limits the per-SSRC RTP log, only used by onRTP.
 	rtpLog map[uint32]*rtpLogState
@@ -78,7 +78,7 @@ type layer struct {
 
 func newPublisher(id string, log *slog.Logger, o *offer) *publisher {
 	p := &publisher{id: id, log: log, unknown: map[uint32]bool{}, rtpLog: map[uint32]*rtpLogState{}}
-	var ext simulcast.Extensions
+	var ext streams.Extensions
 	// mids holds the mid of each SSRC listed in the a=ssrc lines.
 	mids := map[uint32]string{}
 	for _, m := range o.Media {
@@ -120,9 +120,9 @@ func newPublisher(id string, log *slog.Logger, o *offer) *publisher {
 			mids[s.SSRC] = m.Mid
 		}
 	}
-	p.resolver = simulcast.NewResolver(ext)
+	p.resolver = streams.NewResolver(ext)
 	for ssrc, mid := range mids {
-		p.resolver.Bind(ssrc, simulcast.Stream{MID: mid})
+		p.resolver.Bind(ssrc, streams.Stream{MID: mid})
 	}
 	return p
 }
@@ -134,7 +134,7 @@ func (p *publisher) close() {
 }
 
 // streamOf returns the track and stream of an inbound packet. The caller holds p.mu.
-func (p *publisher) streamOf(h *rtp.Header) (*track, simulcast.Stream) {
+func (p *publisher) streamOf(h *rtp.Header) (*track, streams.Stream) {
 	s, _ := p.resolver.Resolve(h)
 	for _, t := range p.tracks {
 		if t.mid == s.MID {
@@ -186,7 +186,7 @@ func (p *publisher) receive(pkt *rtp.Packet, size int, now time.Time) (t *track,
 	if !repair {
 		t.rates.Add(rid, size, now)
 	}
-	if l.keyframes != nil && simulcast.IsKeyframe(simulcast.VP8, pkt.Payload) {
+	if l.keyframes != nil && keyframe.Starts(keyframe.VP8, pkt.Payload) {
 		l.keyframes.KeyframeReceived(now)
 	}
 	return t, rid, pkt, true

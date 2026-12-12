@@ -25,8 +25,8 @@ In exchange it is a thin layer of independent packages: ICE-lite, DTLS and SRTP 
 | `media/pacer` | Send queue paced by a [`cca`](https://github.com/mengelbart/cca) congestion controller through `cca/rtpcc`. |
 | `media/feedback` | Transport-cc feedback from received packets. |
 | `media/nack` | NACK generation, send history, retransmission and RTX. |
-| `media/keyframe` | PLI and FIR parsing and rate-limited requests. |
-| `media/simulcast` | Maps packets to their mid and RID and detects keyframes. |
+| `media/keyframe` | Keyframe detection, PLI and FIR parsing and rate-limited requests. |
+| `media/streams` | Maps packets to the mid and RID of their stream. |
 
 The layers do not import each other, except that `jsep` uses `transport.Parameters` and `media/pacer` uses `transport.ECN` and `transport.ErrClosed`. `transport.Conn` is a concrete type. Code that needs a fake declares its own small interface over the methods it uses.
 
