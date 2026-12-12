@@ -1,5 +1,7 @@
-// Package keyframe generates rate-limited PLI and FIR requests for one media source.
+// Package keyframe detects keyframes and generates rate-limited PLI and FIR requests for one
+// media source.
 //
+// Starts tells whether an RTP payload starts a keyframe.
 // A Requester coalesces keyframe needs from many subscribers into at most one
 // outgoing request per minimum interval and retries until a keyframe arrives.
 // It takes the current time as an argument, starts no goroutines and has no

@@ -1,8 +1,8 @@
-package simulcast
+package keyframe
 
 import "strings"
 
-// Codec is a video codec whose keyframes IsKeyframe can detect.
+// Codec is a video codec whose keyframes Starts can detect.
 type Codec int
 
 // Supported codecs.
@@ -28,13 +28,13 @@ func CodecFromMimeType(mime string) (Codec, bool) {
 	return 0, false
 }
 
-// IsKeyframe reports whether an RTP payload starts a keyframe of codec.
+// Starts reports whether an RTP payload starts a keyframe of codec.
 //
 // Only the packet that carries the start of the frame is detected, later packets of the same
 // keyframe return false. For H.264 a keyframe start is an IDR slice or an SPS, so that parameter
 // sets sent before the IDR belong to the switch. For AV1 it is the N bit of the aggregation
 // header (new coded video sequence).
-func IsKeyframe(codec Codec, payload []byte) bool {
+func Starts(codec Codec, payload []byte) bool {
 	switch codec {
 	case VP8:
 		return isVP8Keyframe(payload)

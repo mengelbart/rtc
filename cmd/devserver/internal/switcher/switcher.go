@@ -4,7 +4,7 @@ package switcher
 import (
 	"time"
 
-	"github.com/mengelbart/webrtc-go/media/simulcast"
+	"github.com/mengelbart/webrtc-go/media/keyframe"
 	"github.com/pion/rtp"
 )
 
@@ -27,7 +27,7 @@ type Result struct {
 // Switcher selects one simulcast layer for one subscriber and changes layers only at a keyframe
 // of the target layer. It is not safe for concurrent use.
 type Switcher struct {
-	codec  simulcast.Codec
+	codec  keyframe.Codec
 	rids   []string
 	target int
 	cur    int
@@ -37,7 +37,7 @@ type Switcher struct {
 
 // New returns a Switcher over rids ordered from lowest to highest quality.
 // The target starts at the lowest layer and nothing is forwarded until its keyframe arrives.
-func New(codec simulcast.Codec, rids []string) *Switcher {
+func New(codec keyframe.Codec, rids []string) *Switcher {
 	return &Switcher{
 		codec: codec,
 		rids:  append([]string(nil), rids...),
@@ -99,7 +99,7 @@ func (s *Switcher) Process(rid string, pkt *rtp.Packet) Result {
 	}
 	s.ssrcs[i], s.seen[i] = pkt.SSRC, true
 	var switched bool
-	if s.cur != s.target && i == s.target && simulcast.IsKeyframe(s.codec, pkt.Payload) {
+	if s.cur != s.target && i == s.target && keyframe.Starts(s.codec, pkt.Payload) {
 		s.cur, switched = i, true
 	}
 	if i != s.cur {

@@ -4,7 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/media/simulcast"
+	"github.com/mengelbart/webrtc-go/media/keyframe"
+	"github.com/mengelbart/webrtc-go/media/streams"
 	"github.com/pion/rtp"
 )
 
@@ -45,7 +46,7 @@ type fixedRates map[string]uint64
 func (f fixedRates) Bitrate(rid string, _ time.Time) uint64 { return f[rid] }
 
 func TestSetTargetBitrate(t *testing.T) {
-	s := New(simulcast.VP8, []string{"l", "m", "h"})
+	s := New(keyframe.VP8, []string{"l", "m", "h"})
 	rates := fixedRates{"l": 100_000, "m": 500_000, "h": 1_500_000}
 	for _, tt := range []struct {
 		budget uint64
@@ -74,7 +75,7 @@ func TestSetTargetBitrate(t *testing.T) {
 }
 
 func TestSwitcherVP8(t *testing.T) {
-	s := New(simulcast.VP8, []string{"l", "h"})
+	s := New(keyframe.VP8, []string{"l", "h"})
 	if rid, ok := s.Current(); ok || rid != "" {
 		t.Fatal("current before start")
 	}
@@ -163,7 +164,7 @@ func TestSwitcherVP8(t *testing.T) {
 }
 
 func TestSwitcherRetargetBeforeKeyframe(t *testing.T) {
-	s := New(simulcast.H264, []string{"l", "m", "h"})
+	s := New(keyframe.H264, []string{"l", "m", "h"})
 	s.Process("l", pkt(t, 1, nil, h264IDR))
 	s.Process("m", pkt(t, 2, nil, h264P))
 	s.Process("h", pkt(t, 3, nil, h264P))
@@ -185,7 +186,7 @@ func TestSwitcherRetargetBeforeKeyframe(t *testing.T) {
 }
 
 func TestSwitcherReturnToCurrentCancelsSwitch(t *testing.T) {
-	s := New(simulcast.H264, []string{"l", "h"})
+	s := New(keyframe.H264, []string{"l", "h"})
 	s.Process("l", pkt(t, 1, nil, h264IDR))
 	s.SetTarget("h")
 	s.Process("h", pkt(t, 2, nil, h264P))
@@ -202,7 +203,7 @@ func TestSwitcherReturnToCurrentCancelsSwitch(t *testing.T) {
 }
 
 func TestSwitcherH264FragmentedAndAggregated(t *testing.T) {
-	s := New(simulcast.H264, []string{"l"})
+	s := New(keyframe.H264, []string{"l"})
 	for _, p := range [][]byte{h264P, h264FUM, h264Pic, h264FUP} {
 		if r := s.Process("l", pkt(t, 1, nil, p)); r.Forward {
 			t.Fatalf("forwarded %x before keyframe", p)
@@ -217,18 +218,18 @@ func TestSwitcherH264FragmentedAndAggregated(t *testing.T) {
 			t.Fatalf("%x not forwarded", p)
 		}
 	}
-	s2 := New(simulcast.H264, []string{"l"})
+	s2 := New(keyframe.H264, []string{"l"})
 	if r := s2.Process("l", pkt(t, 1, nil, stapIDR)); !r.Forward || !r.Switched {
 		t.Fatal("stap-a")
 	}
-	s3 := New(simulcast.H264, []string{"l"})
+	s3 := New(keyframe.H264, []string{"l"})
 	if r := s3.Process("l", pkt(t, 1, nil, h264FUS)); !r.Forward || !r.Switched {
 		t.Fatal("fu-a")
 	}
 }
 
 func TestSwitcherUnknownRID(t *testing.T) {
-	s := New(simulcast.VP8, []string{"l"})
+	s := New(keyframe.VP8, []string{"l"})
 	if r := s.Process("x", pkt(t, 1, nil, vp8Key)); r.Forward {
 		t.Fatal("unknown rid forwarded")
 	}
@@ -238,7 +239,7 @@ func TestSwitcherUnknownRID(t *testing.T) {
 }
 
 func TestSwitcherSSRCChange(t *testing.T) {
-	s := New(simulcast.VP8, []string{"l", "h"})
+	s := New(keyframe.VP8, []string{"l", "h"})
 	s.Process("l", pkt(t, 10, nil, vp8Key))
 	s.SetTarget("h")
 	s.Process("h", pkt(t, 20, nil, vp8Delta))
@@ -250,9 +251,9 @@ func TestSwitcherSSRCChange(t *testing.T) {
 }
 
 func TestEndToEnd(t *testing.T) {
-	res := simulcast.NewResolver(simulcast.Extensions{RID: ridExt, RepairedRID: repairedExt})
+	res := streams.NewResolver(streams.Extensions{RID: ridExt, RepairedRID: repairedExt})
 	rates := NewRates(time.Second)
-	s := New(simulcast.VP8, []string{"l", "h"})
+	s := New(keyframe.VP8, []string{"l", "h"})
 	t0 := time.Unix(1000, 0)
 
 	// Layer l announces its RID once, then only sends SSRC. Layer h always carries it.
