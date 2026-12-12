@@ -6,7 +6,7 @@ Work is tracked in GitHub issues. Each issue states its dependencies and accepta
 
 ## Goals
 
-- Browsers (Chrome, Safari, Firefox) and full-ICE `pion/webrtc` clients connect to a Go server.
+- Browsers (Chrome, Firefox) and full-ICE `pion/webrtc` clients connect to a Go server.
 - The application owns connection topology, renegotiation timing, routing and signaling. The library never decides them.
 - Every layer is usable on its own: a transport without the SDP helpers, the SDP helpers without the RTP parts, any RTP part without the others.
 - Raw packet access with the metadata congestion control research needs: receive time and ECN in, ECN marking out.
@@ -46,7 +46,12 @@ Review this list at each phase gate to avoid scope creep.
 | CC feedback | transport-cc first, CCFB (RFC 8888, carries ECN) added next to it later | transport-cc only |
 | Sockets | `transport.Mux` runs on a caller-supplied `net.PacketConn`, or opens its own | Library always opens its own sockets |
 
-Open questions: target scale for the reference SFU, deployment network (public IPs, TURN), and whether H.264 is required for Safari reach.
+The reference SFU is an example of how to build an SFU on these packages, not a production server:
+
+- **Scale:** there is no target number of rooms or subscribers.
+- **Network:** it assumes a public IP or 1:1 NAT and a single UDP mux port. TURN is left to phase 5.
+- **Codecs:** it forwards VP8 and Opus. H.264 forwarding is not part of v1.
+- **Renegotiation:** it renegotiates immediately with one offer in flight. Changes that arrive meanwhile go into the next offer.
 
 ## Architecture
 
@@ -194,7 +199,7 @@ Browsers always speak JSEP and SDP. `jsep.DefaultRules` accepts only a narrow su
 **Default rules**
 
 - One BUNDLE group, rtcp-mux required. The server answers `a=setup:passive` and offers `a=setup:actpass`. `jsep.CheckAnswer` accepts `active` or `passive` in the answer and returns the server's DTLS role for `Start`.
-- The server is ICE-lite and sends host and optional TURN/NAT-mapped candidates. Clients do the connectivity checks.
+- The server is ICE-lite and sends host or NAT-mapped candidates. Clients do the connectivity checks.
 - Codec list and payload types from the `Local` description, with RTX/NACK, transport-wide CC and a small set of header extensions (mid, rid, repaired-rid, abs-send-time or transport-cc).
 - Feedback mechanisms are a list, not a single choice, so `a=rtcp-fb` for CCFB (RFC 8888) can be offered next to `transport-cc` later.
 - Simulcast via RID and `a=simulcast`. No plan-b, no legacy SSRC-only simulcast.
@@ -222,7 +227,7 @@ Other applications may use one sendrecv transport, client-offered receive transp
 
 ## Roadmap
 
-A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari). From phase 3 on, the gate also requires a full-ICE `pion/webrtc` client.
+A phase ends only when its gate passes in real browsers (Chrome, Firefox). Safari is untested, since testing it needs a Mac. From phase 3 on, the gate also requires a full-ICE `pion/webrtc` client.
 
 1. **Spike:** UDP mux plus ICE-lite, DTLS passive, SRTP keyed from the DTLS handshake, one RTP track echoed back.
 2. **Public transport and negotiation:** `transport` with `Mux`, receive time and ECN, `Pipe`. `jsep` parser, rules, offer and answer generation, trickle candidates. Gate: the devserver echoes a browser track over a server-offered second transport, using only public packages.
@@ -230,7 +235,7 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
    - caller-supplied `net.PacketConn` for the mux, tested over [`mengelbart/netsim`](https://github.com/mengelbart/netsim)
    - tested interop with a full-ICE `pion/webrtc` client
 4. **mrtp integration:** mrtp builds its WebRTC side and MoQ bridging from the public packages. Every missing hook is added to a lower layer, not worked around with a session object.
-5. **Hardening:** ICE restart, transport state machine, stats, congestion-control tuning, CCFB (RFC 8888) once `cca` supports it, load and soak tests of the reference SFU, API cleanup.
+5. **Hardening:** ICE restart, transport state machine, stats, congestion-control tuning, CCFB (RFC 8888) once `cca` supports it, API cleanup.
 
 ## Risks
 
@@ -241,10 +246,10 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 | Congestion control and layer switching | Wrong estimates cause freezes or wasted bandwidth | Use `cca` controllers. Start with a simple, conservative layer policy in the reference SFU |
 | Own RTP parts | Pacing, feedback, NACK and stats are reimplemented instead of taken from `interceptor` | Keep each package small and unit-tested, test under impairment with `netsim` early |
 | Pion v5 release candidates | `ice/v5` and `stun/v5` APIs may still change before v5 | Wrap them behind internal interfaces, bump to the final release when it ships |
-| Safari and Firefox SDP differences | Simulcast, codec profiles (H.264 especially) and extension support differ | Test all three browsers from phase 2. Keep a corpus of real offers and answers as test fixtures |
+| Browser SDP differences | Simulcast, codec profiles (H.264 especially) and extension support differ | Test Chrome and Firefox from phase 2. Keep a corpus of real offers and answers as test fixtures |
 | Keyframe handling when switching layers | Switching without a keyframe shows corruption | The reference SFU switches layers on keyframes found with `simulcast.IsKeyframe`, `keyframe` requests PLI |
 | Renegotiation races | Overlapping offers, rollback, lost candidates | Application concern. The reference SFU offers only from the server, serialized with a queue |
-| ICE and NAT behavior | ICE-lite needs correct public candidates, UDP mux config and firewalls | Pin down the deployment model early: public IPs, port range, TURN fallback |
+| ICE and NAT behavior | ICE-lite needs correct public candidates, UDP mux config and firewalls | Assume public IPs or 1:1 NAT and a single mux port, add TURN in phase 5 |
 | Pion API changes | Library APIs shift between major versions | Pin versions, wrap each library behind a small internal interface |
 
 ## Testing
@@ -252,7 +257,7 @@ A phase ends only when its gate passes in real browsers (Chrome, Firefox, Safari
 - Real browser offers and answers are recorded as fixtures under `testdata/` and replayed in `jsep` unit tests.
 - Each `media` package is unit-tested with synthetic packets and a fake clock.
 - `transport.Pipe` runs composed setups without a network.
-- Chrome, Firefox and Safari smoke tests (headless where possible) run against the reference SFU: publish, subscribe and layer switching.
+- Chrome and Firefox smoke tests (headless where possible) run against the reference SFU: publish, subscribe and layer switching.
 - A full-ICE `pion/webrtc` client runs the same tests against the ICE-lite server in CI.
 - Packet-loss and bandwidth-limit tests run in-process over `netsim` PacketConns (with ECN), plus network shaping for browser tests. They are added early, since most defects only show under impairment.
 
