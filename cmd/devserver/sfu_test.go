@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
-	"io"
 	"log/slog"
 	"net"
 	"strings"
@@ -23,10 +22,13 @@ import (
 )
 
 type fakePeer struct {
+	id   string
 	msgs chan Message
 }
 
-func (p *fakePeer) ID() string { return "test" }
+func newFakePeer(id string) *fakePeer { return &fakePeer{id: id, msgs: make(chan Message, 16)} }
+
+func (p *fakePeer) ID() string { return p.id }
 
 func (p *fakePeer) Send(m Message) error {
 	p.msgs <- m
@@ -122,9 +124,9 @@ func (c *testClient) dial(t *testing.T, answer string) net.Conn {
 	return conn
 }
 
-func newTestSpikeHandler(t *testing.T) *spikeHandler {
+func newTestSFU(t *testing.T) (*sfu, transport.Config) {
 	t.Helper()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	mux, err := transport.ListenMux("127.0.0.1:0", transport.MuxConfig{Logger: log})
 	if err != nil {
 		t.Fatal(err)
@@ -134,11 +136,12 @@ func newTestSpikeHandler(t *testing.T) *spikeHandler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newSpikeHandler(log, transport.Config{Mux: mux, Certificate: cert, IncludeLoopback: true})
+	cfg := transport.Config{Mux: mux, Certificate: cert, IncludeLoopback: true}
+	return newSFU(log, newTransport(cfg), newController("copa")), cfg
 }
 
 // publish sends the client's offer to h and returns the answer.
-func publish(t *testing.T, h *spikeHandler, p *fakePeer, offer string, client *testClient) string {
+func publish(t *testing.T, h *sfu, p *fakePeer, offer string, client *testClient) string {
 	t.Helper()
 	if err := h.Handle(p, Message{Type: TypePublishOffer, SDP: offer}); err != nil {
 		t.Fatal(err)
@@ -160,9 +163,9 @@ func publish(t *testing.T, h *spikeHandler, p *fakePeer, offer string, client *t
 	return ""
 }
 
-func TestSpikeICE(t *testing.T) {
-	h := newTestSpikeHandler(t)
-	p := &fakePeer{msgs: make(chan Message, 4)}
+func TestPublishICE(t *testing.T) {
+	h, _ := newTestSFU(t)
+	p := newFakePeer("a")
 	defer h.Disconnect(p)
 	client := newTestClient(t)
 
@@ -173,8 +176,8 @@ func TestSpikeICE(t *testing.T) {
 	client.dial(t, answer)
 }
 
-func TestSpikeMedia(t *testing.T) {
-	h := newTestSpikeHandler(t)
+func TestPublishMedia(t *testing.T) {
+	h, tcfg := newTestSFU(t)
 	got := make(chan rtp.Header, 16)
 	h.onRTP = func(hdr *rtp.Header, _ int) {
 		select {
@@ -182,7 +185,7 @@ func TestSpikeMedia(t *testing.T) {
 		default:
 		}
 	}
-	p := &fakePeer{msgs: make(chan Message, 4)}
+	p := newFakePeer("a")
 	defer h.Disconnect(p)
 
 	cert, err := selfsign.GenerateSelfSigned()
@@ -200,7 +203,7 @@ func TestSpikeMedia(t *testing.T) {
 
 	client := newTestClient(t)
 	answer := publish(t, h, p, client.offer(t, "sha-256 "+fp), client)
-	if !strings.Contains(answer, "a=fingerprint:"+h.cfg.Certificate.Fingerprint().String()+"\r\n") {
+	if !strings.Contains(answer, "a=fingerprint:"+tcfg.Certificate.Fingerprint().String()+"\r\n") {
 		t.Fatalf("answer lacks server fingerprint:\n%s", answer)
 	}
 	conn := client.dial(t, answer)

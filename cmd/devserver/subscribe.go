@@ -3,44 +3,37 @@ package main
 import (
 	"errors"
 	"fmt"
-	"math/rand/v2"
+	"slices"
 
 	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/mengelbart/webrtc-go/transport"
 )
 
-// outCodecs are the codecs the server offers for a track on the subscriber transport.
-var outCodecs = map[jsep.Kind]jsep.Codec{
-	jsep.KindAudio: {PayloadType: 111, Name: "opus", ClockRate: 48000, Channels: 2, Fmtp: "minptime=10;useinbandfec=1"},
-	jsep.KindVideo: {PayloadType: 96, Name: "VP8", ClockRate: 90000, Feedback: []string{jsep.FeedbackPLI}},
+// Payload types and header extension ids of the subscriber offers.
+const (
+	outAudioPT     = 111
+	outVideoPT     = 96
+	outRTXPT       = 97
+	outTransportCC = 2
+	outVideoClock  = 90000
+	outAudioClock  = 48000
+	outCNAME       = "webrtc-go"
+)
+
+// outCodecs are the codecs the server offers on the subscriber transport.
+var outCodecs = map[jsep.Kind][]jsep.Codec{
+	jsep.KindAudio: {
+		{PayloadType: outAudioPT, Name: "opus", ClockRate: outAudioClock, Channels: 2, Fmtp: "minptime=10;useinbandfec=1", Feedback: []string{jsep.FeedbackTransportCC}},
+	},
+	jsep.KindVideo: {
+		{PayloadType: outVideoPT, Name: "VP8", ClockRate: outVideoClock, Feedback: []string{jsep.FeedbackTransportCC, jsep.FeedbackNACK, jsep.FeedbackPLI, jsep.FeedbackFIR}},
+		{PayloadType: outRTXPT, Name: "rtx", ClockRate: outVideoClock, Fmtp: "apt=96"},
+	},
 }
 
-// echoStreamID is the msid stream id of all subscriber tracks.
-const echoStreamID = "echo"
-
-// newTrack returns the echo track for an accepted publisher section, or nil if the codec cannot be echoed.
-func newTrack(m *offerMedia) *track {
-	out, ok := outCodecs[m.Kind]
-	if !ok || !echoable(m) {
-		return nil
-	}
-	t := &track{
-		kind:    m.Kind,
-		mid:     m.Mid,
-		pubPT:   m.Codec.PayloadType,
-		outPT:   out.PayloadType,
-		outSSRC: rand.Uint32() | 1,
-		codec:   out,
-	}
-	if m.Simulcast != nil && len(m.Simulcast.Send) > 0 {
-		t.forwardRID = m.Simulcast.Send[0][0].RID
-	}
-	return t
-}
-
-// echoable reports whether the publisher codec is the one the subscriber offer carries, since
+// sendable reports whether the publisher codec is the one the subscriber offer carries, since
 // payloads are forwarded without transcoding.
-func echoable(m *offerMedia) bool {
+func sendable(m *offerMedia) bool {
 	switch m.Kind {
 	case jsep.KindAudio:
 		return m.Codec.Name == "opus"
@@ -50,46 +43,69 @@ func echoable(m *offerMedia) bool {
 	return false
 }
 
-// subscribeOffer returns the server's sendonly offer with one section per track.
-func subscribeOffer(tracks []*track, p transport.Parameters) jsep.Local {
+// subscribeOffer returns the server's offer with one section per entry, sendonly while the entry
+// has a track and inactive once it was removed.
+func subscribeOffer(sections []*section, p transport.Parameters) jsep.Local {
 	l := jsep.Local{Transport: p}
-	for _, t := range tracks {
-		trackID := fmt.Sprintf("%s-%s", t.kind, t.mid)
-		msid := echoStreamID + " " + trackID
-		l.Media = append(l.Media, jsep.Media{
-			Mid:       t.mid,
-			Kind:      t.kind,
-			Direction: jsep.DirectionSendOnly,
-			MSID:      []string{echoStreamID, trackID},
-			Codecs:    []jsep.Codec{t.codec},
-			SSRCs:     []jsep.SSRC{{SSRC: t.outSSRC, CNAME: "webrtc-go", MSID: msid}},
-		})
+	for _, s := range sections {
+		m := jsep.Media{
+			Mid:              s.mid,
+			Kind:             s.kind,
+			Direction:        jsep.DirectionInactive,
+			Codecs:           outCodecs[s.kind],
+			HeaderExtensions: []jsep.HeaderExtension{{ID: outTransportCC, URI: jsep.ExtTransportCC}},
+		}
+		if d := s.down; d != nil {
+			streamID := d.track.pub.id
+			trackID := fmt.Sprintf("%s-%s-%s", streamID, s.kind, d.track.mid)
+			msid := streamID + " " + trackID
+			m.Direction = jsep.DirectionSendOnly
+			m.MSID = []string{streamID, trackID}
+			m.SSRCs = []jsep.SSRC{{SSRC: d.ssrc, CNAME: outCNAME, MSID: msid}}
+			if s.kind == jsep.KindVideo {
+				m.SSRCs = append(m.SSRCs, jsep.SSRC{SSRC: d.rtxSSRC, CNAME: outCNAME, MSID: msid})
+				m.SSRCGroups = []jsep.SSRCGroup{{Semantics: "FID", SSRCs: []uint32{d.ssrc, d.rtxSSRC}}}
+			}
+		}
+		l.Media = append(l.Media, m)
 	}
 	return l
 }
 
-// parseSubscribeAnswer checks the browser's answer to the subscriber offer and returns its ICE
-// credentials and DTLS fingerprints, and the server's DTLS role.
-func parseSubscribeAnswer(raw string, offer jsep.Local) (transport.Parameters, transport.DTLSRole, error) {
+// subscribeAnswer is what the server needs from the answer to a subscriber offer.
+type subscribeAnswer struct {
+	remote transport.Parameters
+	role   transport.DTLSRole
+	// transportCC is set if the client accepted the transport-wide sequence number extension.
+	transportCC bool
+	// receiving and rtx are indexed like the m-sections.
+	receiving, rtx []bool
+}
+
+// parseSubscribeAnswer checks the client's answer to the subscriber offer.
+func parseSubscribeAnswer(raw string, offer jsep.Local) (subscribeAnswer, error) {
+	var a subscribeAnswer
 	d, err := jsep.Parse(raw)
 	if err != nil {
-		return transport.Parameters{}, 0, fmt.Errorf("parse subscribe answer: %w", err)
+		return a, fmt.Errorf("parse subscribe answer: %w", err)
 	}
 	if err := jsep.DefaultRules.Check(d); err != nil {
-		return transport.Parameters{}, 0, fmt.Errorf("subscribe answer: %w", err)
+		return a, fmt.Errorf("subscribe answer: %w", err)
 	}
-	role, err := jsep.CheckAnswer(offer, d)
-	if err != nil {
-		return transport.Parameters{}, 0, fmt.Errorf("subscribe answer: %w", err)
+	if a.role, err = jsep.CheckAnswer(offer, d); err != nil {
+		return a, fmt.Errorf("subscribe answer: %w", err)
 	}
 	for _, s := range d.Sections {
-		if s.Rejected {
-			return transport.Parameters{}, 0, fmt.Errorf("subscribe answer rejects mid %q", s.Mid)
+		receiving := !s.Rejected && s.Direction != jsep.DirectionInactive
+		a.receiving = append(a.receiving, receiving)
+		a.rtx = append(a.rtx, slices.ContainsFunc(s.Codecs, func(c jsep.Codec) bool { return c.PayloadType == outRTXPT }))
+		if _, ok := s.HeaderExtensionID(jsep.ExtTransportCC); ok && receiving {
+			a.transportCC = true
 		}
 	}
-	remote := d.Transport()
-	if len(remote.Fingerprints) == 0 {
-		return remote, 0, errors.New("subscribe answer has no media")
+	a.remote = d.Transport()
+	if len(a.remote.Fingerprints) == 0 {
+		return a, errors.New("subscribe answer has no media")
 	}
-	return remote, role, nil
+	return a, nil
 }

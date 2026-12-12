@@ -137,16 +137,22 @@ function newSubscriber() {
   const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   watchState(pc, 'sub');
   trickle(pc, 'subscribe');
+  // Each remote publisher is one stream, shown in one video element.
   pc.ontrack = (e) => {
     log('sub ontrack', e.track.kind, e.track.id);
-    if (e.track.kind !== 'video') return;
+    const stream = e.streams[0];
+    if (!stream || $('remote-' + stream.id)) return;
     const v = document.createElement('video');
+    v.id = 'remote-' + stream.id;
     v.autoplay = true;
     v.playsInline = true;
     v.muted = true;
-    v.srcObject = e.streams[0] || new MediaStream([e.track]);
+    v.controls = true;
+    v.srcObject = stream;
     $('remotes').appendChild(v);
-    e.track.onended = () => v.remove();
+    stream.onremovetrack = () => {
+      if (!stream.getTracks().length) v.remove();
+    };
   };
   return pc;
 }

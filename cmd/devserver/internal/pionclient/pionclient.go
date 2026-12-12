@@ -378,7 +378,7 @@ type stream struct {
 	minBitrate int
 }
 
-// send writes packets whose payload starts with the layer index and a counter.
+// send writes packets whose payload starts like a VP8 keyframe, followed by the layer index and a counter.
 func (c *Client) send(s stream) {
 	c.wg.Add(1)
 	go func() {
@@ -397,7 +397,7 @@ func (c *Client) send(s stream) {
 				continue
 			}
 			payload := make([]byte, s.size)
-			payload[0] = s.layer
+			payload[0], payload[1], payload[2] = 0x10, 0x00, s.layer
 			binary.BigEndian.PutUint32(payload[4:], uint32(seq))
 			pkt := &rtp.Packet{
 				Header:  rtp.Header{Version: 2, PayloadType: s.pt, SequenceNumber: seq, Timestamp: ts},
