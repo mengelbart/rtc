@@ -58,6 +58,8 @@ type Client struct {
 
 	sent     [2]atomic.Int64
 	received [2]atomic.Int64
+	// layers counts the received video packets by the simulcast layer of the sender.
+	layers [3]atomic.Int64
 
 	closeOnce sync.Once
 	stop      chan struct{}
@@ -430,10 +432,15 @@ func (c *Client) onTrack(t *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 	go func() {
 		defer c.wg.Done()
 		for {
-			if _, _, err := t.ReadRTP(); err != nil {
+			pkt, _, err := t.ReadRTP()
+			if err != nil {
 				return
 			}
 			c.received[kind].Add(1)
+			// The layer index written by send, which assumes the SFU leaves the VP8 descriptor unchanged.
+			if p := pkt.Payload; kind == Video && len(p) > 2 && int(p[2]) < len(c.layers) {
+				c.layers[p[2]].Add(1)
+			}
 		}
 	}()
 }
@@ -443,6 +450,9 @@ func (c *Client) Sent(kind int) int64 { return c.sent[kind].Load() }
 
 // Received returns the number of RTP packets read from the subscriber tracks of kind.
 func (c *Client) Received(kind int) int64 { return c.received[kind].Load() }
+
+// ReceivedLayer returns the number of video RTP packets read that the sender put in layer.
+func (c *Client) ReceivedLayer(layer int) int64 { return c.layers[layer].Load() }
 
 // Close stops the media and closes both connections.
 func (c *Client) Close() error {
