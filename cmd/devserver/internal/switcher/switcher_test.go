@@ -250,7 +250,7 @@ func TestSwitcherSSRCChange(t *testing.T) {
 }
 
 func TestEndToEnd(t *testing.T) {
-	res := simulcast.NewResolver(ridExt, repairedExt)
+	res := simulcast.NewResolver(simulcast.Extensions{RID: ridExt, RepairedRID: repairedExt})
 	rates := NewRates(time.Second)
 	s := New(simulcast.VP8, []string{"l", "h"})
 	t0 := time.Unix(1000, 0)
@@ -271,7 +271,8 @@ func TestEndToEnd(t *testing.T) {
 		}
 		p := pkt(t, e.ssrc, ext, e.pl)
 		now := t0.Add(time.Duration(i) * 20 * time.Millisecond)
-		rid, _, ok := res.Resolve(&p.Header)
+		st, ok := res.Resolve(&p.Header)
+		rid := st.RID
 		if !ok {
 			t.Fatalf("packet %d unresolved", i)
 		}
