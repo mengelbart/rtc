@@ -1,9 +1,9 @@
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/mengelbart/cca v0.0.0-20261211211947-56603cb3b2b1 h1:JIIde3UM9BUAwV9RHv2CMevEdHvi7mTLBJ5Jffz1YEQ=
-github.com/mengelbart/cca v0.0.0-20261211211947-56603cb3b2b1/go.mod h1:7LtIlgnaqz57ERorPgi9IRIs8IVfzAE0uCewYQOP1AU=
-github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261211211947-56603cb3b2b1 h1:WiFIXUKiC0ahet1YmbRZPnp1nHxoePVeypSYTd7HnsM=
-github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261211211947-56603cb3b2b1/go.mod h1:zxTqzp2O/yrtr1/N0OLOS67apChd9kzP6+yduCka8FU=
+github.com/mengelbart/cca v0.0.0-20261212112729-6a1ea9a66b51 h1:4/nuzrb6k5KmlaN8TqyinbT+yGP7AuI6JcG/cqSIhTU=
+github.com/mengelbart/cca v0.0.0-20261212112729-6a1ea9a66b51/go.mod h1:7LtIlgnaqz57ERorPgi9IRIs8IVfzAE0uCewYQOP1AU=
+github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261212112729-6a1ea9a66b51 h1:bncjlbyyEdxt0uxyLb+ieUmpUE0Xa7tuLoBTD5Peza8=
+github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261212112729-6a1ea9a66b51/go.mod h1:zxTqzp2O/yrtr1/N0OLOS67apChd9kzP6+yduCka8FU=
 github.com/mengelbart/netsim v0.0.0-20261210130612-274a31f74802 h1:qyGfgJNna9t3dKRTwVkazlxQWW0vQpnGEOtAV/optbo=
 github.com/mengelbart/netsim v0.0.0-20261210130612-274a31f74802/go.mod h1:MAimI51GrpcvEzNXaLJt3rgzS/aB8Yw29SnHUe+z2B0=
 github.com/pion/datachannel v1.6.4 h1:yFynqnFQ2Z+R01+kJmcU6SAMemRst972ZjKJVtb8/4Y=
