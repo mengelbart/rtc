@@ -208,15 +208,32 @@ func TestPionSimulcastPublish(t *testing.T) {
 	r := newPionRig(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}})
 	r.connectAndEcho()
 	// Audio plus three video layers reach the server, one video layer is echoed.
-	deadline := time.Now().Add(5 * time.Second)
+	r.requireSSRCs(4, 5*time.Second)
+}
+
+// TestPionGCCRampUp checks that the server's transport-cc feedback raises the estimate of a
+// publisher running GCC until it sends all three layers.
+func TestPionGCCRampUp(t *testing.T) {
+	r := newPionRig(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true})
+	r.connectAndEcho()
+	r.requireSSRCs(4, 30*time.Second)
+	if got, want := r.client.TargetBitrate(), pionclient.LayerThresholds[2]; got < want {
+		t.Fatalf("estimate %d bit/s, want at least %d", got, want)
+	}
+}
+
+// requireSSRCs fails unless the server sees n publisher SSRCs within the timeout.
+func (r *pionRig) requireSSRCs(n int, timeout time.Duration) {
+	r.t.Helper()
+	deadline := time.Now().Add(timeout)
 	for {
-		n := 0
-		r.ssrcs.Range(func(_, _ any) bool { n++; return true })
-		if n >= 4 {
-			break
+		seen := 0
+		r.ssrcs.Range(func(_, _ any) bool { seen++; return true })
+		if seen >= n {
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("server saw %d publisher SSRCs, want 4", n)
+			r.t.Fatalf("server saw %d publisher SSRCs, want %d, estimate %d bit/s", seen, n, r.client.TargetBitrate())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

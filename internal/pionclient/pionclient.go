@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/cc"
+	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
@@ -31,6 +34,9 @@ type Config struct {
 	// AnswerActive makes the subscriber answer setup:active, as browsers do. Otherwise pion answers
 	// an ICE-lite offer with setup:passive.
 	AnswerActive bool
+	// GCC makes the publisher estimate the bandwidth from transport-cc feedback. A simulcast layer
+	// above the lowest is only sent once the estimate reaches its threshold.
+	GCC bool
 }
 
 // Client holds the publisher and subscriber connections.
@@ -47,6 +53,8 @@ type Client struct {
 	videos []*webrtc.TrackLocalStaticRTP
 	// videoSender carries all video encodings.
 	videoSender *webrtc.RTPSender
+	// bwe estimates the publisher bandwidth, nil without Config.GCC.
+	bwe cc.BandwidthEstimator
 
 	sent     [2]atomic.Int64
 	received [2]atomic.Int64
@@ -62,7 +70,44 @@ const (
 	Video
 )
 
-func newPC(cfg Config, out chan<- webrtc.ICECandidateInit) (*webrtc.PeerConnection, error) {
+// InitialBitrate is the bandwidth estimate a GCC publisher starts with, in bits per second.
+const InitialBitrate = 150_000
+
+// LayerThresholds are the estimates in bits per second from which a GCC publisher sends each
+// simulcast layer.
+var LayerThresholds = [3]int{0, 250_000, 500_000}
+
+// layerIntervals are the packet intervals of the layers of a GCC publisher, giving 200, 200 and
+// 400 kbit/s. The layers below a threshold add up to enough to raise the estimate past it.
+var layerIntervals = [3]time.Duration{40 * time.Millisecond, 40 * time.Millisecond, 20 * time.Millisecond}
+
+const gccPayloadSize = 1000
+
+// gccOptions returns the API options of a publisher running GCC, which stores its estimator in bwe.
+func gccOptions(bwe *cc.BandwidthEstimator) ([]func(*webrtc.API), error) {
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		return nil, err
+	}
+	ir := &interceptor.Registry{}
+	factory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+		return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(InitialBitrate), gcc.SendSideBWEPacer(gcc.NewNoOpPacer()))
+	})
+	if err != nil {
+		return nil, err
+	}
+	factory.OnNewPeerConnection(func(_ string, e cc.BandwidthEstimator) { *bwe = e })
+	ir.Add(factory)
+	if err := webrtc.ConfigureTWCCHeaderExtensionSender(m, ir); err != nil {
+		return nil, err
+	}
+	if err := webrtc.RegisterDefaultInterceptors(m, ir); err != nil {
+		return nil, err
+	}
+	return []func(*webrtc.API){webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(ir)}, nil
+}
+
+func newPC(cfg Config, out chan<- webrtc.ICECandidateInit, opts ...func(*webrtc.API)) (*webrtc.PeerConnection, error) {
 	var se webrtc.SettingEngine
 	se.SetIncludeLoopbackCandidate(true)
 	se.SetInterfaceFilter(func(name string) bool {
@@ -80,7 +125,7 @@ func newPC(cfg Config, out chan<- webrtc.ICECandidateInit) (*webrtc.PeerConnecti
 			return nil, err
 		}
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{})
+	pc, err := webrtc.NewAPI(append(opts, webrtc.WithSettingEngine(se))...).NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +147,16 @@ func New(cfg Config) (*Client, error) {
 		SubCandidates: make(chan webrtc.ICECandidateInit, 64),
 		stop:          make(chan struct{}),
 	}
-	var err error
-	if c.Pub, err = newPC(cfg, c.PubCandidates); err != nil {
+	var (
+		pubOpts []func(*webrtc.API)
+		err     error
+	)
+	if cfg.GCC {
+		if pubOpts, err = gccOptions(&c.bwe); err != nil {
+			return nil, err
+		}
+	}
+	if c.Pub, err = newPC(cfg, c.PubCandidates, pubOpts...); err != nil {
 		return nil, err
 	}
 	if c.Sub, err = newPC(cfg, c.SubCandidates); err != nil {
@@ -253,10 +306,50 @@ func (c *Client) StartMedia() {
 				{id: ridID, payload: []byte(v.RID())},
 			}
 		}
-		c.send(v, Video, 96, 90000/50, uint8(i), exts)
+		s := stream{track: v, kind: Video, pt: 96, step: 90000 / 50, layer: uint8(i), exts: exts, interval: 20 * time.Millisecond, size: payloadSize}
+		if c.bwe != nil {
+			s.interval, s.size, s.minBitrate = layerIntervals[i], gccPayloadSize, LayerThresholds[i]
+			s.step = uint32(90 * s.interval.Milliseconds())
+		}
+		c.send(s)
 	}
 	if c.audio != nil {
-		c.send(c.audio, Audio, 111, 48000/50, 0, nil)
+		c.send(stream{track: c.audio, kind: Audio, pt: 111, step: 48000 / 50, interval: 20 * time.Millisecond, size: payloadSize})
+	}
+	c.readRTCP()
+}
+
+// TargetBitrate returns the publisher bandwidth estimate in bits per second, zero without Config.GCC.
+func (c *Client) TargetBitrate() int {
+	if c.bwe == nil {
+		return 0
+	}
+	return c.bwe.GetTargetBitrate()
+}
+
+// readRTCP drains the publisher senders, which feeds the received feedback to the estimator.
+func (c *Client) readRTCP() {
+	if c.bwe == nil {
+		return
+	}
+	for _, sender := range c.Pub.GetSenders() {
+		for _, e := range sender.GetParameters().Encodings {
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				for {
+					var err error
+					if e.RID == "" {
+						_, _, err = sender.ReadRTCP()
+					} else {
+						_, _, err = sender.ReadSimulcastRTCP(e.RID)
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
 	}
 }
 
@@ -270,12 +363,27 @@ func (c *Client) videoMid() string {
 	return ""
 }
 
-// send writes packets whose payload holds the layer index and a counter.
-func (c *Client) send(t *webrtc.TrackLocalStaticRTP, kind int, pt uint8, step uint32, layer uint8, exts []extension) {
+// stream describes the packets written to one publisher track.
+type stream struct {
+	track *webrtc.TrackLocalStaticRTP
+	kind  int
+	pt    uint8
+	// step is the RTP timestamp increment per packet.
+	step     uint32
+	layer    uint8
+	exts     []extension
+	interval time.Duration
+	size     int
+	// minBitrate is the estimate below which nothing is sent.
+	minBitrate int
+}
+
+// send writes packets whose payload starts with the layer index and a counter.
+func (c *Client) send(s stream) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		tick := time.NewTicker(20 * time.Millisecond)
+		tick := time.NewTicker(s.interval)
 		defer tick.Stop()
 		var seq uint16
 		var ts uint32
@@ -285,27 +393,30 @@ func (c *Client) send(t *webrtc.TrackLocalStaticRTP, kind int, pt uint8, step ui
 				return
 			case <-tick.C:
 			}
-			payload := make([]byte, payloadSize)
-			payload[0] = layer
+			if c.TargetBitrate() < s.minBitrate {
+				continue
+			}
+			payload := make([]byte, s.size)
+			payload[0] = s.layer
 			binary.BigEndian.PutUint32(payload[4:], uint32(seq))
 			pkt := &rtp.Packet{
-				Header:  rtp.Header{Version: 2, PayloadType: pt, SequenceNumber: seq, Timestamp: ts},
+				Header:  rtp.Header{Version: 2, PayloadType: s.pt, SequenceNumber: seq, Timestamp: ts},
 				Payload: payload,
 			}
-			for _, e := range exts {
+			for _, e := range s.exts {
 				if err := pkt.SetExtension(e.id, e.payload); err != nil {
 					return
 				}
 			}
-			if err := t.WriteRTP(pkt); err != nil {
+			if err := s.track.WriteRTP(pkt); err != nil {
 				if errors.Is(err, io.ErrClosedPipe) {
 					return
 				}
 				continue
 			}
-			c.sent[kind].Add(1)
+			c.sent[s.kind].Add(1)
 			seq++
-			ts += step
+			ts += s.step
 		}
 	}()
 }
