@@ -37,15 +37,14 @@ type publisher struct {
 	log       *slog.Logger
 	conn      *connection
 	tracks    []*track
-	midExtID  int
 	resolver  *simulcast.Resolver
 	onRTPHook func(hdr *rtp.Header, size int)
 	// rtpLog rate-limits the per-SSRC RTP log, only used by onRTP.
 	rtpLog map[uint32]*rtpLogState
 
 	// mu guards everything below and the layers and downs of the tracks.
-	mu      sync.Mutex
-	ssrcs   map[uint32]*track
+	mu sync.Mutex
+	// unknown holds the SSRCs without a track that were logged.
 	unknown map[uint32]bool
 	// fb records publisher packets for transport-cc, nil if not negotiated.
 	fb *feedback.Recorder
@@ -78,20 +77,22 @@ type layer struct {
 }
 
 func newPublisher(id string, log *slog.Logger, o *offer) *publisher {
-	p := &publisher{id: id, log: log, ssrcs: map[uint32]*track{}, unknown: map[uint32]bool{}, rtpLog: map[uint32]*rtpLogState{}}
-	var ridExtID, repairedExtID int
+	p := &publisher{id: id, log: log, unknown: map[uint32]bool{}, rtpLog: map[uint32]*rtpLogState{}}
+	var ext simulcast.Extensions
+	// mids holds the mid of each SSRC listed in the a=ssrc lines.
+	mids := map[uint32]string{}
 	for _, m := range o.Media {
 		if !m.accepted() || m.Direction == jsep.DirectionRecvOnly || m.Direction == jsep.DirectionInactive {
 			continue
 		}
-		if p.midExtID == 0 {
-			p.midExtID = m.MidExtID
+		if ext.MID == 0 {
+			ext.MID = uint8(m.MidExtID)
 		}
-		if ridExtID == 0 {
-			ridExtID = m.RIDExtID
+		if ext.RID == 0 {
+			ext.RID = uint8(m.RIDExtID)
 		}
-		if repairedExtID == 0 {
-			repairedExtID = m.RepairedRIDExtID
+		if ext.RepairedRID == 0 {
+			ext.RepairedRID = uint8(m.RepairedRIDExtID)
 		}
 		if p.fb == nil && m.TransportCCExtID != 0 {
 			p.fb, _ = feedback.New(feedback.Config{ExtensionID: uint8(m.TransportCCExtID), SenderSSRC: serverSSRC})
@@ -116,10 +117,13 @@ func newPublisher(id string, log *slog.Logger, o *offer) *publisher {
 		}
 		p.tracks = append(p.tracks, t)
 		for _, s := range m.SSRCs {
-			p.ssrcs[s.SSRC] = t
+			mids[s.SSRC] = m.Mid
 		}
 	}
-	p.resolver = simulcast.NewResolver(uint8(ridExtID), uint8(repairedExtID))
+	p.resolver = simulcast.NewResolver(ext)
+	for ssrc, mid := range mids {
+		p.resolver.Bind(ssrc, simulcast.Stream{MID: mid})
+	}
 	return p
 }
 
@@ -129,36 +133,30 @@ func (p *publisher) close() {
 	}
 }
 
-// trackOf returns the track of an inbound packet, learning SSRCs from the mid extension. The caller holds p.mu.
-func (p *publisher) trackOf(h *rtp.Header) *track {
-	if p.midExtID != 0 {
-		if mid := string(h.GetExtension(uint8(p.midExtID))); mid != "" {
-			for _, t := range p.tracks {
-				if t.mid == mid {
-					p.ssrcs[h.SSRC] = t
-					return t
-				}
-			}
+// streamOf returns the track and stream of an inbound packet. The caller holds p.mu.
+func (p *publisher) streamOf(h *rtp.Header) (*track, simulcast.Stream) {
+	s, _ := p.resolver.Resolve(h)
+	for _, t := range p.tracks {
+		if t.mid == s.MID {
+			return t, s
 		}
 	}
-	t := p.ssrcs[h.SSRC]
-	if t == nil && !p.unknown[h.SSRC] {
+	if !p.unknown[h.SSRC] {
 		p.unknown[h.SSRC] = true
 		p.log.Warn("RTP stream without mid", "ssrc", h.SSRC)
 	}
-	return t
+	return nil, s
 }
 
 // receive attributes pkt to a track and layer and recovers retransmissions, which are returned as
 // the original packet. ok is false for packets that are not forwarded. The caller holds p.mu.
 func (p *publisher) receive(pkt *rtp.Packet, size int, now time.Time) (t *track, rid string, out *rtp.Packet, ok bool) {
-	t = p.trackOf(&pkt.Header)
+	t, s := p.streamOf(&pkt.Header)
 	if t == nil {
 		return nil, "", nil, false
 	}
 	if t.rids[0] != "" {
-		var known bool
-		if rid, _, known = p.resolver.Resolve(&pkt.Header); !known || !slices.Contains(t.rids, rid) {
+		if rid = s.RID; !slices.Contains(t.rids, rid) {
 			return nil, "", nil, false
 		}
 	}
