@@ -72,7 +72,7 @@ The reference SFU is an example of how to build an SFU on these packages, not a 
 └──────────────────────────────────────────────────────────┘
 ```
 
-The three layers do not import each other, except that `jsep` reads and writes `transport.Parameters`. Each Pion library is wrapped behind a small internal interface and its version is pinned.
+The three layers do not import each other, except that `jsep` reads and writes `transport.Parameters` and `media/pacer` uses `transport.ECN` and `transport.ErrClosed`. Each Pion library is wrapped behind a small internal interface and its version is pinned.
 
 - **`transport`** bundles the session setup: one ICE-lite, DTLS and SRTP connection per `Transport`, many of them on one `Mux`. It exposes the local and remote ICE/DTLS parameters for SDP, trickled candidates, state, and plaintext RTP and RTCP. It knows nothing about tracks, m-sections or codecs.
 - **`jsep`** is stateless. It parses and validates a remote description against a rule set, and builds an offer or answer from a plain struct the application fills: mids, directions, codecs, extensions, SSRCs, RIDs, simulcast and msid. It keeps no signaling state and no offer queue.
@@ -184,9 +184,13 @@ func MatchHeaderExtensions(offered, supported []HeaderExtension) []HeaderExtensi
 ```go
 package pacer   // media/pacer
 
-func New(ctrl func(cca.Config) cca.Controller, write func(pkt []byte) (time.Time, error)) *Pacer
-func (p *Pacer) Enqueue(pkt *rtp.Packet)
-func (p *Pacer) HandleRTCP(pkts []rtcp.Packet, now time.Time)
+type WriteFunc func(pkt []byte, ecn transport.ECN) (sent time.Time, err error) // Transport.WriteRTP
+
+// New returns a send queue. A nil ctrl sends unpaced.
+func New(ctrl rtpcc.NewControllerFunc, write WriteFunc, opts Options) *Pacer
+func (p *Pacer) Run(ctx context.Context) error // send loop, run by the application
+func (p *Pacer) Enqueue(pkt *rtp.Packet) error
+func (p *Pacer) HandleRTCP(pkts []rtcp.Packet, now time.Time) error
 func (p *Pacer) Rate() uint64 // bit/s, input for layer selection
 ```
 
