@@ -23,6 +23,7 @@ import (
 // pionServer is an in-process devserver.
 type pionServer struct {
 	url, origin string
+	sfu         *sfu
 	// pubRTP counts the packets the server decrypted from all publishers.
 	pubRTP atomic.Int64
 	ssrcs  sync.Map
@@ -31,7 +32,7 @@ type pionServer struct {
 func newPionServer(t *testing.T) *pionServer {
 	t.Helper()
 	h, _ := newTestSFU(t)
-	s := &pionServer{}
+	s := &pionServer{sfu: h}
 	h.onRTP = func(hdr *rtp.Header, _ int) {
 		s.pubRTP.Add(1)
 		s.ssrcs.Store(hdr.SSRC, true)
@@ -249,14 +250,22 @@ func TestPionSimulcast(t *testing.T) {
 }
 
 // TestPionGCCRampUp checks that the server's transport-cc feedback raises the estimate of a
-// publisher running GCC until it sends all three layers.
+// publisher running GCC until it sends all three layers, and that the subscriber is switched from the
+// lowest to the highest one. The server sends unpaced, so the switch only depends on the published layers.
 func TestPionGCCRampUp(t *testing.T) {
-	r, other := newPionPair(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true}, pionclient.Config{NoAudio: true})
+	s := newPionServer(t)
+	s.sfu.newController = nil
+	r := newPionRig(t, s, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true})
+	other := newPionRig(t, s, pionclient.Config{NoAudio: true})
 	connect(r, other)
+	if other.client.ReceivedLayer(0) == 0 || other.client.ReceivedLayer(2) != 0 {
+		t.Fatal("subscriber received layer f before the ramp-up")
+	}
 	r.requireSSRCs(5, 30*time.Second)
 	if got, want := r.client.TargetBitrate(), pionclient.LayerThresholds[2]; got < want {
 		t.Fatalf("estimate %d bit/s, want at least %d", got, want)
 	}
+	requireFlow(t, "highest layer", func() int64 { return other.client.ReceivedLayer(2) }, 20, 30*time.Second)
 }
 
 // requireSSRCs fails unless the server sees n publisher SSRCs within the timeout.
