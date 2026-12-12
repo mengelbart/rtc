@@ -93,11 +93,15 @@ func main() {
 }
 
 // newTransport returns a factory for transports sharing cfg.
-func newTransport(cfg transport.Config) func(*slog.Logger) (transport.Transport, error) {
-	return func(log *slog.Logger) (transport.Transport, error) {
+func newTransport(cfg transport.Config) func(*slog.Logger) (transportConn, error) {
+	return func(log *slog.Logger) (transportConn, error) {
 		c := cfg
 		c.Logger = log
-		return transport.New(c)
+		t, err := transport.New(c)
+		if err != nil {
+			return nil, err
+		}
+		return t, nil
 	}
 }
 

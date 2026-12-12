@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/mengelbart/cca/rtpcc"
 	"github.com/mengelbart/webrtc-go/transport"
@@ -16,7 +17,7 @@ import (
 // transport the server offers.
 type sfu struct {
 	log          *slog.Logger
-	newTransport func(*slog.Logger) (transport.Transport, error)
+	newTransport func(*slog.Logger) (transportConn, error)
 	// newController creates the congestion controller of a subscriber, nil sends unpaced.
 	newController rtpcc.NewControllerFunc
 	// onRTP, if set, is called for every decrypted publisher RTP packet.
@@ -25,6 +26,19 @@ type sfu struct {
 	// mu guards clients and serializes joins and leaves.
 	mu      sync.Mutex
 	clients map[string]*client
+}
+
+// transportConn is the part of *transport.Conn the SFU uses, so tests can run it over a simulated link.
+type transportConn interface {
+	LocalParameters() transport.Parameters
+	Start(remote transport.Parameters, role transport.DTLSRole) error
+	AddRemoteCandidate(candidate string) error
+	OnStateChange(func(transport.State))
+	OnRTP(func(transport.Packet))
+	OnRTCP(func(transport.Packet))
+	WriteRTP(packet []byte, ecn transport.ECN) (time.Time, error)
+	WriteRTCP(packet []byte) error
+	Close() error
 }
 
 // client holds the publisher and subscriber of one signaling peer.
@@ -38,7 +52,7 @@ func (c *client) close() {
 	c.sub.close()
 }
 
-func newSFU(log *slog.Logger, newTransport func(*slog.Logger) (transport.Transport, error), ctrl rtpcc.NewControllerFunc) *sfu {
+func newSFU(log *slog.Logger, newTransport func(*slog.Logger) (transportConn, error), ctrl rtpcc.NewControllerFunc) *sfu {
 	return &sfu{log: log, newTransport: newTransport, newController: ctrl, clients: map[string]*client{}}
 }
 
@@ -176,7 +190,7 @@ func (s *sfu) newConnection(log *slog.Logger) (*connection, error) {
 
 // connection is one transport and its connection state.
 type connection struct {
-	t transport.Transport
+	t transportConn
 	// ready is closed once the transport first reaches StateConnected.
 	ready     chan struct{}
 	readyOnce sync.Once

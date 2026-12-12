@@ -31,7 +31,7 @@ func newMux(t *testing.T) *transport.Mux {
 
 // server is a transport under test with its state changes and packets.
 type server struct {
-	transport.Transport
+	*transport.Conn
 	states    chan transport.State
 	rtp, rtcp chan transport.Packet
 }
@@ -45,10 +45,10 @@ func newServer(t *testing.T, cfg transport.Config) *server {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 	s := &server{
-		Transport: tr,
-		states:    make(chan transport.State, 16),
-		rtp:       make(chan transport.Packet, 64),
-		rtcp:      make(chan transport.Packet, 64),
+		Conn:   tr,
+		states: make(chan transport.State, 16),
+		rtp:    make(chan transport.Packet, 64),
+		rtcp:   make(chan transport.Packet, 64),
 	}
 	tr.OnStateChange(func(st transport.State) { s.states <- st })
 	copyTo := func(ch chan transport.Packet) func(transport.Packet) {
