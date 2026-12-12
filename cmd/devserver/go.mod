@@ -3,6 +3,8 @@ module github.com/mengelbart/webrtc-go/cmd/devserver
 go 1.27
 
 require (
+	github.com/mengelbart/cca v0.0.0-20261212112729-6a1ea9a66b51
+	github.com/mengelbart/netsim v0.0.0-20261212115922-9e36af7e35ee
 	github.com/mengelbart/webrtc-go v0.0.0
 	github.com/pion/dtls/v4 v4.0.3
 	github.com/pion/ice/v4 v4.4.9
@@ -18,7 +20,7 @@ require (
 
 require (
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/mengelbart/netsim v0.0.0-20261212115922-9e36af7e35ee // indirect
+	github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261212112729-6a1ea9a66b51 // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/logging v0.2.4 // indirect

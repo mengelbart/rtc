@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,18 +20,36 @@ import (
 	"golang.org/x/net/websocket"
 )
 
-// pionRig is a pion/webrtc client signaling with an in-process devserver over its WebSocket endpoint.
+// pionServer is an in-process devserver.
+type pionServer struct {
+	url, origin string
+	// pubRTP counts the packets the server decrypted from all publishers.
+	pubRTP atomic.Int64
+	ssrcs  sync.Map
+}
+
+func newPionServer(t *testing.T) *pionServer {
+	t.Helper()
+	h, _ := newTestSFU(t)
+	s := &pionServer{}
+	h.onRTP = func(hdr *rtp.Header, _ int) {
+		s.pubRTP.Add(1)
+		s.ssrcs.Store(hdr.SSRC, true)
+	}
+	srv := httptest.NewServer(newMux(http.Dir(t.TempDir()), h, slog.New(slog.DiscardHandler)))
+	t.Cleanup(srv.Close)
+	s.url, s.origin = "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", srv.URL
+	return s
+}
+
+// pionRig is a pion/webrtc client signaling with a devserver over its WebSocket endpoint.
 type pionRig struct {
 	t      *testing.T
-	h      *spikeHandler
+	server *pionServer
 	client *pionclient.Client
 	ws     *websocket.Conn
 	msgs   chan Message
 	wsMu   sync.Mutex
-
-	// pubRTP counts the packets the server decrypted from the publisher.
-	pubRTP atomic.Int64
-	ssrcs  sync.Map
 
 	candMu sync.Mutex
 	cands  []string
@@ -40,17 +57,11 @@ type pionRig struct {
 	pubOffer, pubAnswer, subOffer, subAnswer string
 }
 
-func newPionRig(t *testing.T, cfg pionclient.Config) *pionRig {
+func newPionRig(t *testing.T, server *pionServer, cfg pionclient.Config) *pionRig {
 	t.Helper()
-	r := &pionRig{t: t, h: newTestSpikeHandler(t), msgs: make(chan Message, 16)}
-	r.h.onRTP = func(hdr *rtp.Header, _ int) {
-		r.pubRTP.Add(1)
-		r.ssrcs.Store(hdr.SSRC, true)
-	}
-	srv := httptest.NewServer(newMux(http.Dir(t.TempDir()), r.h, slog.New(slog.NewTextHandler(io.Discard, nil))))
-	t.Cleanup(srv.Close)
+	r := &pionRig{t: t, server: server, msgs: make(chan Message, 16)}
 	var err error
-	r.ws, err = websocket.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", "", srv.URL)
+	r.ws, err = websocket.Dial(server.url, "", server.origin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +80,13 @@ func newPionRig(t *testing.T, cfg pionclient.Config) *pionRig {
 	}
 	t.Cleanup(func() { _ = r.client.Close() })
 	return r
+}
+
+// newPionPair returns two clients of one server, each subscribed to the other.
+func newPionPair(t *testing.T, a, b pionclient.Config) (*pionRig, *pionRig) {
+	t.Helper()
+	s := newPionServer(t)
+	return newPionRig(t, s, a), newPionRig(t, s, b)
 }
 
 func (r *pionRig) send(m Message) {
@@ -92,8 +110,8 @@ func (r *pionRig) trickle(target string, ch <-chan webrtc.ICECandidateInit) {
 	}()
 }
 
-// negotiate runs both offer/answer exchanges, trickling candidates after each description.
-func (r *pionRig) negotiate() {
+// publish sends the publisher offer and applies the server's answer.
+func (r *pionRig) publish() {
 	t := r.t
 	t.Helper()
 	var err error
@@ -102,31 +120,46 @@ func (r *pionRig) negotiate() {
 	}
 	r.send(Message{Type: TypePublishOffer, SDP: r.pubOffer})
 	r.trickle(TargetPublish, r.client.PubCandidates)
-
-	timeout := time.After(10 * time.Second)
-	for r.pubAnswer == "" || r.subAnswer == "" {
-		select {
-		case m := <-r.msgs:
-			switch m.Type {
-			case TypePublishAnswer:
-				r.pubAnswer = m.SDP
-				if err := r.client.SetPublishAnswer(m.SDP); err != nil {
-					t.Fatal(err)
-				}
-			case TypeSubscribeOffer:
-				r.subOffer = m.SDP
-				if r.subAnswer, err = r.client.Answer(m.SDP); err != nil {
-					t.Fatal(err)
-				}
-				r.send(Message{Type: TypeSubscribeAnswer, SDP: r.subAnswer})
-				r.trickle(TargetSubscribe, r.client.SubCandidates)
-			default:
-				t.Fatalf("unexpected message %+v", m)
-			}
-		case <-timeout:
-			t.Fatalf("signaling incomplete, pub answer %v, sub answer %v", r.pubAnswer != "", r.subAnswer != "")
-		}
+	r.pubAnswer = r.receive(TypePublishAnswer)
+	if err := r.client.SetPublishAnswer(r.pubAnswer); err != nil {
+		t.Fatal(err)
 	}
+}
+
+// subscribe answers the next subscribe offer.
+func (r *pionRig) subscribe() {
+	t := r.t
+	t.Helper()
+	r.subOffer = r.receive(TypeSubscribeOffer)
+	var err error
+	if r.subAnswer, err = r.client.Answer(r.subOffer); err != nil {
+		t.Fatal(err)
+	}
+	r.send(Message{Type: TypeSubscribeAnswer, SDP: r.subAnswer})
+	r.trickle(TargetSubscribe, r.client.SubCandidates)
+}
+
+func (r *pionRig) receive(typ string) string {
+	r.t.Helper()
+	select {
+	case m := <-r.msgs:
+		if m.Type != typ {
+			r.t.Fatalf("server message %+v, want %s", m, typ)
+		}
+		return m.SDP
+	case <-time.After(10 * time.Second):
+		r.t.Fatalf("no %s", typ)
+	}
+	return ""
+}
+
+// negotiate joins both clients and runs their offer/answer exchanges.
+func negotiate(a, b *pionRig) {
+	a.t.Helper()
+	a.publish()
+	b.publish()
+	b.subscribe()
+	a.subscribe()
 }
 
 // requireCandidate fails unless the client trickled a candidate containing substr.
@@ -165,27 +198,31 @@ func requireFlow(t *testing.T, name string, counter func() int64, n int64, timeo
 	}
 }
 
-// connectAndEcho negotiates, connects and checks that media flows in both directions twice.
-func (r *pionRig) connectAndEcho() {
-	t := r.t
+// connect negotiates, connects and checks that media flows between the clients twice.
+func connect(a, b *pionRig) {
+	t := a.t
 	t.Helper()
-	r.negotiate()
+	negotiate(a, b)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := r.client.Connected(ctx); err != nil {
-		t.Fatal(err)
+	for _, r := range []*pionRig{a, b} {
+		if err := r.client.Connected(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.client.StartMedia()
 	}
-	r.client.StartMedia()
 	for round := 0; round < 2; round++ {
-		requireFlow(t, "publisher to server", r.pubRTP.Load, 20, 10*time.Second)
-		requireFlow(t, "echoed video", func() int64 { return r.client.Received(pionclient.Video) }, 20, 10*time.Second)
-		if r.client.Sent(pionclient.Audio) > 0 {
-			requireFlow(t, "echoed audio", func() int64 { return r.client.Received(pionclient.Audio) }, 20, 10*time.Second)
+		requireFlow(t, "publisher to server", a.server.pubRTP.Load, 20, 10*time.Second)
+		for _, r := range []*pionRig{a, b} {
+			requireFlow(t, "video", func() int64 { return r.client.Received(pionclient.Video) }, 20, 10*time.Second)
+		}
+		if a.client.Sent(pionclient.Audio) > 0 {
+			requireFlow(t, "audio", func() int64 { return b.client.Received(pionclient.Audio) }, 20, 10*time.Second)
 		}
 	}
 }
 
-func TestPionEcho(t *testing.T) {
+func TestPionForward(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cfg  pionclient.Config
@@ -194,29 +231,29 @@ func TestPionEcho(t *testing.T) {
 		{"active", pionclient.Config{AnswerActive: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newPionRig(t, tc.cfg)
-			r.connectAndEcho()
-			if !strings.Contains(r.subAnswer, "a=setup:"+tc.name) {
+			a, b := newPionPair(t, tc.cfg, tc.cfg)
+			connect(a, b)
+			if !strings.Contains(a.subAnswer, "a=setup:"+tc.name) {
 				t.Fatalf("subscribe answer without a=setup:%s", tc.name)
 			}
-			r.expectNoError(100 * time.Millisecond)
+			a.expectNoError(100 * time.Millisecond)
 		})
 	}
 }
 
-func TestPionSimulcastPublish(t *testing.T) {
-	r := newPionRig(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}})
-	r.connectAndEcho()
-	// Audio plus three video layers reach the server, one video layer is echoed.
-	r.requireSSRCs(4, 5*time.Second)
+func TestPionSimulcast(t *testing.T) {
+	a, b := newPionPair(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}}, pionclient.Config{NoAudio: true})
+	connect(a, b)
+	// a's audio and three video layers and b's video reach the server.
+	a.requireSSRCs(5, 5*time.Second)
 }
 
 // TestPionGCCRampUp checks that the server's transport-cc feedback raises the estimate of a
 // publisher running GCC until it sends all three layers.
 func TestPionGCCRampUp(t *testing.T) {
-	r := newPionRig(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true})
-	r.connectAndEcho()
-	r.requireSSRCs(4, 30*time.Second)
+	r, other := newPionPair(t, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true}, pionclient.Config{NoAudio: true})
+	connect(r, other)
+	r.requireSSRCs(5, 30*time.Second)
 	if got, want := r.client.TargetBitrate(), pionclient.LayerThresholds[2]; got < want {
 		t.Fatalf("estimate %d bit/s, want at least %d", got, want)
 	}
@@ -228,7 +265,7 @@ func (r *pionRig) requireSSRCs(n int, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for {
 		seen := 0
-		r.ssrcs.Range(func(_, _ any) bool { seen++; return true })
+		r.server.ssrcs.Range(func(_, _ any) bool { seen++; return true })
 		if seen >= n {
 			return
 		}
@@ -249,15 +286,15 @@ func TestPionCandidateTypes(t *testing.T) {
 		{"mdns", pionclient.Config{MDNS: true}, ".local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newPionRig(t, tc.cfg)
-			r.connectAndEcho()
+			r, other := newPionPair(t, tc.cfg, pionclient.Config{})
+			connect(r, other)
 			r.requireCandidate(tc.expect)
 			r.expectNoError(300 * time.Millisecond)
 		})
 	}
 	t.Run("synthetic", func(t *testing.T) {
-		r := newPionRig(t, pionclient.Config{})
-		r.connectAndEcho()
+		r, other := newPionPair(t, pionclient.Config{}, pionclient.Config{})
+		connect(r, other)
 		for _, c := range []string{
 			"candidate:1 1 udp 1686052607 203.0.113.7 40000 typ srflx raddr 10.0.0.2 rport 40000",
 			"candidate:2 1 udp 41885439 203.0.113.8 40001 typ relay raddr 203.0.113.7 rport 40000",
@@ -272,7 +309,7 @@ func TestPionCandidateTypes(t *testing.T) {
 			}
 		}
 		r.expectNoError(300 * time.Millisecond)
-		requireFlow(t, "echoed video", func() int64 { return r.client.Received(pionclient.Video) }, 20, 10*time.Second)
+		requireFlow(t, "video", func() int64 { return r.client.Received(pionclient.Video) }, 20, 10*time.Second)
 	})
 }
 
@@ -315,8 +352,8 @@ func TestPionFixtures(t *testing.T) {
 		{"pion-4-audio-video.sdp", pionclient.Config{}},
 		{"pion-4-simulcast.sdp", pionclient.Config{Simulcast: []string{"q", "h", "f"}}},
 	} {
-		r := newPionRig(t, tc.cfg)
-		r.negotiate()
+		r, other := newPionPair(t, tc.cfg, pionclient.Config{})
+		negotiate(r, other)
 		record(tc.name, r.pubOffer)
 		if tc.name == "pion-4-audio-video.sdp" {
 			record("answers/pion-4-lite-passive-answer.sdp", r.subAnswer)

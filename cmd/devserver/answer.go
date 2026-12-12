@@ -10,7 +10,7 @@ import (
 	"github.com/mengelbart/webrtc-go/transport"
 )
 
-// preferredCodecs lists the codec names the spike accepts per media kind, in order of preference.
+// preferredCodecs lists the codec names the server accepts per media kind, in order of preference.
 var preferredCodecs = map[jsep.Kind][]string{
 	jsep.KindAudio: {"opus"},
 	jsep.KindVideo: {"VP8", "H264", "VP9", "AV1"},
@@ -19,7 +19,7 @@ var preferredCodecs = map[jsep.Kind][]string{
 // answerExtensions are the header extensions the publish answer accepts.
 var answerExtensions = []jsep.HeaderExtension{{URI: jsep.ExtMid}, {URI: jsep.ExtRID}, {URI: jsep.ExtRepairedRID}, {URI: jsep.ExtTransportCC}}
 
-// offer holds the parts of a publish offer the spike answer needs.
+// offer holds the parts of a publish offer the answer needs.
 type offer struct {
 	desc *jsep.Description
 	// Remote holds the ICE credentials and fingerprints of the BUNDLE transport.
@@ -31,6 +31,8 @@ type offerMedia struct {
 	*jsep.Section
 	// Codec is nil when no preferred codec is offered.
 	Codec *jsep.Codec
+	// RTX is the retransmission codec of Codec, nil when none is offered.
+	RTX *jsep.Codec
 	// Extension ids offered for mid, rid, repaired rid and transport-cc, zero when absent.
 	MidExtID, RIDExtID, RepairedRIDExtID, TransportCCExtID int
 }
@@ -55,6 +57,7 @@ func parseOffer(raw string) (*offer, error) {
 		om.RepairedRIDExtID, _ = s.HeaderExtensionID(jsep.ExtRepairedRID)
 		om.TransportCCExtID, _ = s.HeaderExtensionID(jsep.ExtTransportCC)
 		om.Codec = pickCodec(s)
+		om.RTX = rtxCodec(s, om.Codec)
 		o.Media = append(o.Media, om)
 	}
 	return o, nil
@@ -66,6 +69,19 @@ func pickCodec(s *jsep.Section) *jsep.Codec {
 			if strings.EqualFold(s.Codecs[i].Name, name) {
 				return &s.Codecs[i]
 			}
+		}
+	}
+	return nil
+}
+
+// rtxCodec returns the offered retransmission codec of c, or nil.
+func rtxCodec(s *jsep.Section, c *jsep.Codec) *jsep.Codec {
+	if c == nil {
+		return nil
+	}
+	for i := range s.Codecs {
+		if apt, ok := jsep.APT(s.Codecs[i]); ok && apt == c.PayloadType {
+			return &s.Codecs[i]
 		}
 	}
 	return nil
@@ -83,7 +99,8 @@ func answerDirection(offered jsep.Direction) jsep.Direction {
 	return jsep.DirectionInactive
 }
 
-// buildAnswer writes an ICE-lite, DTLS passive answer that receives one codec per accepted m-section.
+// buildAnswer writes an ICE-lite, DTLS passive answer that receives one codec per accepted m-section,
+// with NACK and RTX for video if offered.
 func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 	l := jsep.Local{Transport: p}
 	for _, m := range o.Media {
@@ -93,7 +110,11 @@ func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 		}
 		c := *m.Codec
 		c.Feedback = nil
-		for _, fb := range []string{jsep.FeedbackTransportCC, jsep.FeedbackPLI} {
+		feedbacks := []string{jsep.FeedbackTransportCC, jsep.FeedbackPLI}
+		if m.Kind == jsep.KindVideo {
+			feedbacks = append(feedbacks, jsep.FeedbackNACK)
+		}
+		for _, fb := range feedbacks {
 			if slices.Contains(m.Codec.Feedback, fb) && (fb != jsep.FeedbackTransportCC || m.TransportCCExtID != 0) {
 				c.Feedback = append(c.Feedback, fb)
 			}
@@ -105,6 +126,11 @@ func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 			Direction:        answerDirection(m.Direction),
 			Codecs:           []jsep.Codec{c},
 			HeaderExtensions: jsep.MatchHeaderExtensions(m.HeaderExtensions, answerExtensions),
+		}
+		if m.Kind == jsep.KindVideo && m.RTX != nil {
+			rtx := *m.RTX
+			rtx.Feedback = nil
+			am.Codecs = append(am.Codecs, rtx)
 		}
 		recvSimulcast(&am, m.Section)
 		l.Media = append(l.Media, am)

@@ -9,8 +9,12 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 
+	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/registry"
+	"github.com/mengelbart/cca/rtpcc"
 	"github.com/mengelbart/webrtc-go/transport"
 )
 
@@ -22,7 +26,8 @@ func main() {
 	udpAddr := flag.String("udp", ":50000", "UDP listen address of the ICE mux")
 	nat1to1 := flag.String("nat1to1", "", "comma-separated IPs advertised instead of the host candidate addresses")
 	loopback := flag.Bool("loopback", false, "advertise loopback host candidates")
-	handler := flag.String("handler", "spike", "message handler: spike or log")
+	handler := flag.String("handler", "sfu", "message handler: sfu or log")
+	cc := flag.String("cc", "copa", "congestion controller of subscribers: "+strings.Join(registry.Names(), ", ")+" or none")
 	debug := flag.Bool("debug", false, "log at debug level, including SDP")
 	flag.Parse()
 
@@ -45,7 +50,15 @@ func main() {
 	switch *handler {
 	case "log":
 		h = &logHandler{log: log}
-	case "spike":
+	case "sfu":
+		var ctrl rtpcc.NewControllerFunc
+		if *cc != "none" {
+			if !slices.Contains(registry.Names(), *cc) {
+				log.Error("unknown congestion controller", "cc", *cc)
+				os.Exit(2)
+			}
+			ctrl = newController(*cc)
+		}
 		mux, err := transport.ListenMux(*udpAddr, transport.MuxConfig{Logger: log})
 		if err != nil {
 			fail("mux", err)
@@ -67,7 +80,7 @@ func main() {
 				cfg.PublicAddrs = append(cfg.PublicAddrs, a)
 			}
 		}
-		h = newSpikeHandler(log, cfg)
+		h = newSFU(log, newTransport(cfg), ctrl)
 	default:
 		log.Error("unknown handler", "handler", *handler)
 		os.Exit(2)
@@ -76,5 +89,22 @@ func main() {
 	log.Info("serving", "url", "http://"+*httpAddr)
 	if err := http.ListenAndServe(*httpAddr, newMux(http.FS(static), h, log)); err != nil {
 		fail("http server", err)
+	}
+}
+
+// newTransport returns a factory for transports sharing cfg.
+func newTransport(cfg transport.Config) func(*slog.Logger) (transport.Transport, error) {
+	return func(log *slog.Logger) (transport.Transport, error) {
+		c := cfg
+		c.Logger = log
+		return transport.New(c)
+	}
+}
+
+// newController returns the constructor of the registered controller name.
+func newController(name string) rtpcc.NewControllerFunc {
+	return func(cfg cca.Config) cca.Controller {
+		c, _ := registry.New(name, cfg)
+		return c
 	}
 }

@@ -2,8 +2,11 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -147,7 +150,7 @@ func TestBuildAnswerRules(t *testing.T) {
 		"a=recvonly\r\n",
 		"a=fingerprint:sha-256 AB:CD\r\n",
 		"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-		"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n",
+		"m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n",
 		"a=rtpmap:96 VP8/90000\r\n",
 		"a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n",
 		"a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n",
@@ -213,7 +216,11 @@ func TestFixtureAnswers(t *testing.T) {
 				if m.Setup != jsep.SetupPassive || !m.RTCPMux || m.ICE.Ufrag != "locU" {
 					t.Errorf("mid %q transport %+v", m.Mid, m)
 				}
-				if len(m.Codecs) != 1 || m.Codecs[0].PayloadType != om.Codec.PayloadType || m.Codecs[0].Name != om.Codec.Name {
+				want := 1
+				if om.Kind == jsep.KindVideo && om.RTX != nil {
+					want = 2
+				}
+				if len(m.Codecs) != want || m.Codecs[0].PayloadType != om.Codec.PayloadType || m.Codecs[0].Name != om.Codec.Name {
 					t.Errorf("mid %q codecs %+v, offered %+v", m.Mid, m.Codecs, om.Codec)
 				}
 				if want := answerDirection(om.Direction); m.Direction != want {
@@ -244,13 +251,23 @@ func TestFixtureAnswers(t *testing.T) {
 	}
 }
 
-func TestSubscribeOffer(t *testing.T) {
+// testSections returns the subscriber sections for the tracks of chromeLikeOffer.
+func testSections(t *testing.T) []*section {
+	t.Helper()
 	o, err := parseOffer(chromeLikeOffer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newClient(nil, nil, o)
-	offerSDP, err := jsep.Offer(subscribeOffer(c.tracks, testParams))
+	var out []*section
+	for i, tr := range newPublisher("a", slog.New(slog.DiscardHandler), o).tracks {
+		out = append(out, &section{mid: strconv.Itoa(i), kind: tr.kind, down: newDownTrack(slog.New(slog.DiscardHandler), tr, nil)})
+	}
+	return out
+}
+
+func TestSubscribeOffer(t *testing.T) {
+	sections := testSections(t)
+	offerSDP, err := jsep.Offer(subscribeOffer(sections, testParams))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,38 +279,46 @@ func TestSubscribeOffer(t *testing.T) {
 		t.Fatalf("media %d bundle %v", len(d.Sections), d.Bundle)
 	}
 	for i, m := range d.Sections {
-		tr := c.tracks[i]
-		if m.Mid != tr.mid || m.Direction != jsep.DirectionSendOnly || m.Setup != jsep.SetupActPass || !m.RTCPMux {
+		down := sections[i].down
+		if m.Mid != sections[i].mid || m.Direction != jsep.DirectionSendOnly || m.Setup != jsep.SetupActPass || !m.RTCPMux {
 			t.Errorf("section %d: %+v", i, m)
 		}
-		if len(m.Codecs) != 1 || m.Codecs[0].PayloadType != tr.outPT {
-			t.Errorf("section %d codecs %+v", i, m.Codecs)
-		}
-		if len(m.SSRCs) == 0 || m.SSRCs[0].SSRC != tr.outSSRC {
+		if len(m.SSRCs) == 0 || m.SSRCs[0].SSRC != down.ssrc {
 			t.Errorf("section %d ssrcs %+v", i, m.SSRCs)
 		}
+		if _, ok := m.HeaderExtensionID(jsep.ExtTransportCC); !ok {
+			t.Errorf("section %d without transport-cc", i)
+		}
 	}
-	if c.tracks[1].forwardRID != "q" {
-		t.Errorf("forward rid %q", c.tracks[1].forwardRID)
+	video := d.Sections[1]
+	want := []jsep.SSRCGroup{{Semantics: "FID", SSRCs: []uint32{sections[1].down.ssrc, sections[1].down.rtxSSRC}}}
+	if len(video.Codecs) != 2 || !reflect.DeepEqual(video.SSRCGroups, want) {
+		t.Errorf("video codecs %+v groups %+v", video.Codecs, video.SSRCGroups)
+	}
+
+	sections[1].down = nil
+	l := subscribeOffer(sections, testParams)
+	if m := l.Media[1]; m.Direction != jsep.DirectionInactive || len(m.SSRCs) != 0 {
+		t.Errorf("removed track %+v", m)
 	}
 }
 
 func TestParseSubscribeAnswer(t *testing.T) {
-	o, _ := parseOffer(chromeLikeOffer)
-	offer := subscribeOffer(newClient(nil, nil, o).tracks, testParams)
+	offer := subscribeOffer(testSections(t), testParams)
 	answer := func(setup string) string {
 		return "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n" +
 			"m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n" +
 			"m=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\na=ice-ufrag:u\r\na=ice-pwd:pppppppppppppppppppppp\r\na=fingerprint:sha-256 AA:BB\r\na=setup:" + setup + "\r\na=recvonly\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\n"
 	}
-	remote, role, err := parseSubscribeAnswer(answer("active"), offer)
+	a, err := parseSubscribeAnswer(answer("active"), offer)
+	remote, role := a.remote, a.role
 	if err != nil || role != transport.DTLSServer || remote.ICEUfrag != "u" || len(remote.Fingerprints) != 1 || remote.Fingerprints[0] != (transport.Fingerprint{Algorithm: "sha-256", Value: "AA:BB"}) {
 		t.Fatalf("got %+v %v %v", remote, role, err)
 	}
-	if _, role, err := parseSubscribeAnswer(answer("passive"), offer); err != nil || role != transport.DTLSClient {
-		t.Errorf("passive answer: role %v, err %v", role, err)
+	if a, err := parseSubscribeAnswer(answer("passive"), offer); err != nil || a.role != transport.DTLSClient {
+		t.Errorf("passive answer: role %v, err %v", a.role, err)
 	}
-	if _, _, err := parseSubscribeAnswer(answer("actpass"), offer); err == nil {
+	if _, err := parseSubscribeAnswer(answer("actpass"), offer); err == nil {
 		t.Error("expected error for actpass answer")
 	}
 }
