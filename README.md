@@ -39,6 +39,8 @@ A server connection goes through these steps:
 3. Call `Conn.Start` with the remote parameters (`Description.Transport`) and the local DTLS role. `jsep.CheckAnswer` returns the role for offers you sent. The server answers with `setup:passive`, so it is DTLS server for offers it receives.
 4. Read packets with `Conn.OnRTP` and `Conn.OnRTCP`. Send with `Conn.WriteRTP`, or through a `media/pacer` that calls it.
 
+`Example_sendTrack` in `transport` shows these steps for a server that sends one VP8 track to a client, paced with GCC and with keyframe requests passed to the application.
+
 `jsep.DefaultRules` accepts one BUNDLE group with rtcp-mux, `UDP/TLS/RTP/SAVPF`, and simulcast via RID and `a=simulcast`. It rejects everything else with an error. Applications can replace the rules.
 
 For congestion control, create a `cca` controller per sending connection from `cca/registry` and hand its constructor to `media/pacer`. The pacer assigns transport-wide sequence numbers and reads the client's feedback. On receiving connections, `media/feedback` builds transport-cc reports from the receive times `transport` reports.
