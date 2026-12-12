@@ -18,7 +18,7 @@ require (
 
 require (
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/mengelbart/netsim v0.0.0-20261210130612-274a31f74802 // indirect
+	github.com/mengelbart/netsim v0.0.0-20261212115922-9e36af7e35ee // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/logging v0.2.4 // indirect
