@@ -14,11 +14,13 @@ jobs:
         with:
           go-version: stable
       - name: Check go.mod is tidy
-        run: go mod tidy && git diff --exit-code -- go.mod go.sum
+        run: |
+          for m in . cmd/devserver; do (cd $m && go mod tidy) || exit 1; done
+          git diff --exit-code -- '*go.mod' '*go.sum'
       - name: gofmt
         run: |
           out=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
-      - run: go vet ./...
-      - run: go build ./...
-      - run: go test -race ./...
+      - run: go vet ./... && go build ./... && go test -race ./...
+      - run: go vet ./... && go build ./... && go test -race ./...
+        working-directory: cmd/devserver

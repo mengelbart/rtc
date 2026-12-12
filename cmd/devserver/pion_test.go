@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/pionclient"
+	"github.com/mengelbart/webrtc-go/cmd/devserver/internal/pionclient"
 	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
