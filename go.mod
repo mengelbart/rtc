@@ -3,7 +3,8 @@ module github.com/mengelbart/webrtc-go
 go 1.27
 
 require (
-	github.com/mengelbart/cca v0.0.0-20261210125654-b95967839904
+	github.com/mengelbart/cca v0.0.0-20261211211947-56603cb3b2b1
+	github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261211211947-56603cb3b2b1
 	github.com/mengelbart/netsim v0.0.0-20261210130612-274a31f74802
 	github.com/pion/dtls/v4 v4.0.3
 	github.com/pion/ice/v4 v4.4.9
