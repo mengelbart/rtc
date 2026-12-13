@@ -27,6 +27,7 @@ In exchange it is a thin layer of independent packages: ICE-lite, DTLS and SRTP 
 | `media/nack` | NACK generation, send history, retransmission and RTX. |
 | `media/keyframe` | Keyframe detection, PLI and FIR parsing and rate-limited requests. |
 | `media/streams` | Maps packets to the mid and RID of their stream. |
+| `media/rewrite` | Maps packets of switching input streams onto one output SSRC with contiguous sequence numbers and timestamps. |
 
 The layers do not import each other, except that `jsep` uses `transport.Parameters` and `media/pacer` uses `transport.ECN` and `transport.ErrClosed`. `transport.Conn` is a concrete type. Code that needs a fake declares its own small interface over the methods it uses.
 

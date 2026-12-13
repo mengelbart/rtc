@@ -8,12 +8,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/cmd/devserver/internal/rewrite"
 	"github.com/mengelbart/webrtc-go/cmd/devserver/internal/switcher"
 	"github.com/mengelbart/webrtc-go/jsep"
 	"github.com/mengelbart/webrtc-go/media/keyframe"
 	"github.com/mengelbart/webrtc-go/media/nack"
 	"github.com/mengelbart/webrtc-go/media/pacer"
+	"github.com/mengelbart/webrtc-go/media/rewrite"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )

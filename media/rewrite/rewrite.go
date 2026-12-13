@@ -1,10 +1,11 @@
 // Package rewrite maps RTP packets of one or more input streams onto one
 // output stream with a fixed SSRC.
 //
-// The reference SFU uses it to forward a simulcast layer to a subscriber and to switch
-// between layers. Output sequence numbers stay contiguous across a switch,
-// gaps caused by real loss are preserved, and timestamps keep increasing by
-// the wall-clock time that passed, converted with the clock rate.
+// A forwarder uses it to send a simulcast layer, or any other input stream, to
+// a subscriber and to switch between them. Output sequence numbers stay
+// contiguous across a switch, gaps caused by real loss are preserved, and
+// timestamps keep increasing by the wall-clock time that passed, converted
+// with the clock rate.
 //
 // A Rewriter is not safe for concurrent use. It starts no goroutines, reads
 // no clock and does not allocate on the hot path. RTCP of the input streams
