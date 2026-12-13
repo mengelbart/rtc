@@ -359,3 +359,60 @@ func TestZeroAllocs(t *testing.T) {
 		t.Fatalf("allocs = %v", n)
 	}
 }
+
+func TestLongStream(t *testing.T) {
+	r := New(outSSRC, rate)
+	r.SwitchTo(layerA)
+	fwd := func(ssrc uint32, seq, wantOut uint16) {
+		t.Helper()
+		h := rtp.Header{SSRC: ssrc, SequenceNumber: seq}
+		if !r.Rewrite(&h, t0) {
+			t.Fatalf("ssrc %d packet %d dropped", ssrc, seq)
+		}
+		if h.SequenceNumber != wantOut {
+			t.Fatalf("ssrc %d packet %d: out %d, want %d", ssrc, seq, h.SequenceNumber, wantOut)
+		}
+	}
+	// Two full sequence number cycles on one source.
+	for i := range 3 * 65536 {
+		fwd(layerA, uint16(i), uint16(i))
+	}
+	// A long run after a switch, starting far from the output position.
+	r.SwitchTo(layerB)
+	for i := range 3 * 65536 {
+		fwd(layerB, uint16(40000+i), uint16(i))
+	}
+
+	ssrc, seq, ok := r.Unmap(65535)
+	if !ok || ssrc != layerB || seq != 39999 {
+		t.Errorf("Unmap(65535) = %d, %d, %v", ssrc, seq, ok)
+	}
+	if _, _, ok := r.Unmap(65535 - settleDist); ok {
+		t.Error("Unmap resolved a number outside the window")
+	}
+
+	// A short epoch after a long one, NACKs reach back into the long one.
+	r.SwitchTo(layerA)
+	fwd(layerA, 7, 0)
+	fwd(layerA, 8, 1)
+	for _, w := range []struct {
+		out  uint16
+		ssrc uint32
+		seq  uint16
+	}{
+		{1, layerA, 8},
+		{0, layerA, 7},
+		{65535, layerB, 39999},
+		{65535 - 1000, layerB, 38999},
+	} {
+		ssrc, seq, ok := r.Unmap(w.out)
+		if !ok || ssrc != w.ssrc || seq != w.seq {
+			t.Errorf("Unmap(%d) = %d, %d, %v; want %d, %d", w.out, ssrc, seq, ok, w.ssrc, w.seq)
+		}
+	}
+	// Packets from before the switch are still dropped in the new epoch.
+	h := rtp.Header{SSRC: layerA, SequenceNumber: 6}
+	if r.Rewrite(&h, t0) {
+		t.Error("packet before the switch forwarded")
+	}
+}

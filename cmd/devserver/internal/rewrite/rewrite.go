@@ -22,11 +22,17 @@ import (
 // maxEpochs is the number of source switches Unmap can still resolve.
 const maxEpochs = 8
 
+// settleDist is the distance in packets past the start of an epoch after
+// which packets from before the switch are no longer expected. It is also
+// how far back Unmap resolves output sequence numbers.
+const settleDist = 1 << 14
+
 // epoch is a run of output sequence numbers taken from one input source.
 type epoch struct {
 	ssrc      uint32
 	firstOut  uint16
 	seqOffset uint16 // output = input + seqOffset
+	settled   bool   // the epoch spans more than settleDist output numbers
 }
 
 // Rewriter rewrites packets of the current input source onto the output SSRC.
@@ -117,11 +123,15 @@ func (r *Rewriter) rewrite(ssrc uint32, seq uint16, ts uint32, now time.Time) (u
 	}
 	if r.pending {
 		r.startEpoch(seq, ts, now)
-	} else if int16(seq-r.baseIn) < 0 {
-		return 0, 0, false
 	}
 	e := &r.epochs[(r.head+maxEpochs-1)%maxEpochs]
+	if !e.settled && int16(seq-r.baseIn) < 0 {
+		return 0, 0, false
+	}
 	outSeq := seq + e.seqOffset
+	if !e.settled && outSeq-e.firstOut > settleDist {
+		e.settled = true
+	}
 	outTS := ts + r.tsOffset
 	if !r.started || int16(outSeq-r.highOut) > 0 {
 		r.started, r.highOut, r.highTS, r.highAt = true, outSeq, outTS, now
@@ -163,17 +173,18 @@ func (r *Rewriter) elapsed(now time.Time) uint32 {
 
 // Unmap maps an output sequence number, for example from a NACK of the
 // subscriber, back to the input SSRC and sequence number it was taken from.
-// It returns false if the number was not forwarded yet, or belongs to a
-// source switch older than the last eight. It does not know whether the
-// packet itself was forwarded or lost before the rewriter, so callers keep
-// their own send history for retransmissions.
+// It returns false if the number was not forwarded yet, is more than 2^14
+// behind the highest forwarded one, or belongs to a source switch older than
+// the last eight. It does not know whether the packet itself was forwarded
+// or lost before the rewriter, so callers keep their own send history for
+// retransmissions.
 func (r *Rewriter) Unmap(outSeq uint16) (ssrc uint32, seq uint16, ok bool) {
-	if !r.started || int16(outSeq-r.highOut) > 0 {
+	if !r.started || int16(outSeq-r.highOut) > 0 || r.highOut-outSeq >= settleDist {
 		return 0, 0, false
 	}
 	for i := 0; i < r.nEpoch; i++ {
 		e := &r.epochs[(r.head+2*maxEpochs-1-i)%maxEpochs]
-		if int16(outSeq-e.firstOut) >= 0 {
+		if e.settled || int16(outSeq-e.firstOut) >= 0 {
 			return e.ssrc, outSeq - e.seqOffset, true
 		}
 	}
