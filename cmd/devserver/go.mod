@@ -1,11 +1,11 @@
-module github.com/mengelbart/webrtc-go/cmd/devserver
+module github.com/mengelbart/rtc/cmd/devserver
 
 go 1.27
 
 require (
 	github.com/mengelbart/cca v0.0.0-20261212112729-6a1ea9a66b51
 	github.com/mengelbart/netsim v0.0.0-20261212115922-9e36af7e35ee
-	github.com/mengelbart/webrtc-go v0.0.0
+	github.com/mengelbart/rtc v0.0.0
 	github.com/pion/dtls/v4 v4.0.3
 	github.com/pion/ice/v4 v4.4.9
 	github.com/pion/ice/v5 v5.0.0-rc.11
@@ -38,4 +38,4 @@ require (
 	golang.org/x/time v0.14.0 // indirect
 )
 
-replace github.com/mengelbart/webrtc-go => ../..
+replace github.com/mengelbart/rtc => ../..

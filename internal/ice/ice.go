@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/pionlog"
+	"github.com/mengelbart/rtc/internal/pionlog"
 	"github.com/pion/ice/v5"
 )
 

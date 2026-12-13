@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/transport"
 )
 
 var testParams = transport.Parameters{

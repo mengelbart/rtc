@@ -1,4 +1,4 @@
-module github.com/mengelbart/webrtc-go
+module github.com/mengelbart/rtc
 
 go 1.27
 

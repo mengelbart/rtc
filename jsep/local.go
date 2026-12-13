@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/transport"
 )
 
 // Errors of Offer, Answer and CheckAnswer. Section-level problems are wrapped in a *SectionError.

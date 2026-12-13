@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/cmd/devserver/internal/pionclient"
-	"github.com/mengelbart/webrtc-go/jsep"
+	"github.com/mengelbart/rtc/cmd/devserver/internal/pionclient"
+	"github.com/mengelbart/rtc/jsep"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"golang.org/x/net/websocket"

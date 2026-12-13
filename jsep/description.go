@@ -7,7 +7,7 @@
 // connection topology are left to the application.
 package jsep
 
-import "github.com/mengelbart/webrtc-go/transport"
+import "github.com/mengelbart/rtc/transport"
 
 // Kind is the media type of an m-section.
 type Kind string
