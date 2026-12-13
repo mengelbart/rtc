@@ -2,7 +2,9 @@
 
 WebRTC for Go servers, built on Pion's libraries. The server side is ICE-lite only: it answers connectivity checks but never runs its own, so it works only where clients such as browsers or `pion/webrtc` run full ICE and can reach a public address. That makes it less complete than `pion/webrtc` and useful only for servers.
 
-In exchange it is a thin layer of independent packages: ICE-lite, DTLS and SRTP behind one connection, stateless offer/answer helpers, and separate RTP building blocks. There is no `PeerConnection` or session object. The application owns connection topology, renegotiation, routing and signaling, and uses only the parts it needs.
+It is a thin layer of independent packages: ICE-lite, DTLS and SRTP behind one connection, stateless offer/answer helpers, and separate RTP building blocks. There is no `PeerConnection` or session object. The application owns connection topology, renegotiation, routing and signaling, and uses only the parts it needs.
+
+There are no data channels. `jsep` can parse and write data channel sections, but `transport` carries only RTP and RTCP, so applications reject them in answers.
 
 ## Packages
 
@@ -29,7 +31,7 @@ In exchange it is a thin layer of independent packages: ICE-lite, DTLS and SRTP 
 | `media/streams` | Maps packets to the mid and RID of their stream. |
 | `media/rewrite` | Maps packets of switching input streams onto one output SSRC with contiguous sequence numbers and timestamps. |
 
-The layers do not import each other, except that `jsep` uses `transport.Parameters` and `media/pacer` uses `transport.ECN` and `transport.ErrClosed`. `transport.Conn` is a concrete type. Code that needs a fake declares its own small interface over the methods it uses.
+The layers do not import each other, except that `jsep` uses `transport.Parameters`, `transport.Fingerprint` and `transport.DTLSRole`, and `media/pacer` uses `transport.ECN` and `transport.ErrClosed`. `transport.Conn` is a concrete type. Code that needs a fake declares its own small interface over the methods it uses.
 
 ## Usage
 
@@ -46,8 +48,6 @@ A server connection goes through these steps:
 
 For congestion control, create a `cca` controller per sending connection from `cca/registry` and hand its constructor to `media/pacer`. The pacer assigns transport-wide sequence numbers and reads the client's feedback. On receiving connections, `media/feedback` builds transport-cc reports from the receive times `transport` reports.
 
-[mrtp](https://github.com/mengelbart/mrtp), a MoQ and WebRTC relay, builds its WebRTC side from these packages.
-
 ## Reference SFU
 
 `cmd/devserver` is a reference SFU built only from the public packages. It is an example and a test target, not a production server. Each client has a publisher connection (client offers) and a subscriber connection (server offers). The SFU forwards VP8 and Opus, selects simulcast layers per subscriber from the pacer's rate and retransmits with NACK/RTX.
@@ -61,16 +61,19 @@ Open http://localhost:8080 in two tabs and publish in both. Every client's camer
 
 | Flag | Effect |
 | --- | --- |
-| `-cc` | Congestion controller of the subscriber connections: `copa`, `gcc` or `none` |
+| `-http` | HTTP listen address, default `localhost:8080` |
+| `-udp` | UDP listen address of the mux, default `:50000` |
+| `-cc` | Congestion controller of the subscriber connections: `copa` (default), `gcc` or `none` |
 | `-handler log` | Only log signaling messages |
 | `-nat1to1` | Advertised IPs behind a 1:1 NAT |
-| `-debug` | Log offers and answers |
+| `-loopback` | Advertise loopback host candidates |
+| `-debug` | Log at debug level, including offers and answers |
 
 `cmd/devserver` is its own module, so test-only dependencies such as `pion/webrtc` stay out of the library. `cmd/sdpdump` prints the parsed `jsep.Description` of SDP files and their rule violations.
 
 ## Development
 
-Go 1.27 or newer. The library uses `pion/dtls/v4`, `pion/ice/v5` and `pion/stun/v5`. `ice/v5` and `stun/v5` are release candidates. `pion/webrtc` is only a dependency of `cmd/devserver`, for the full-ICE test client in `cmd/devserver/internal/pionclient`.
+Go 1.27 or newer. The library uses `pion/dtls/v4`, `pion/ice/v5` and `pion/stun/v5`. `ice/v5` and `stun/v5` are release candidates. `pion/webrtc` is only a dependency of `cmd/devserver`, for the full-ICE test client in `cmd/devserver/internal/pionclient`. ECN on real UDP sockets works on Linux only, other platforms send and report `ECNNotECT`.
 
 Run `go test ./...` in the root and in `cmd/devserver`, since the root module does not include it. Tests cover recorded Chrome and Firefox SDP under `testdata/`, unit tests per `media` package, the reference SFU against the `pion/webrtc` test client, and loss, rate-limit and ECN tests over [`mengelbart/netsim`](https://github.com/mengelbart/netsim).
 
