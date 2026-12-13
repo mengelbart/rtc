@@ -377,6 +377,8 @@ func TestLongStream(t *testing.T) {
 	for i := range 3 * 65536 {
 		fwd(layerA, uint16(i), uint16(i))
 	}
+	// A late reordered packet deep into the epoch.
+	fwd(layerA, 65530, 65530)
 	// A long run after a switch, starting far from the output position.
 	r.SwitchTo(layerB)
 	for i := range 3 * 65536 {
