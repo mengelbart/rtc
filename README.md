@@ -91,3 +91,7 @@ Run `go test ./...` in the root and in `cmd/devserver`, since the root module do
 | Transport-wide congestion control | draft-holmer-rmcat-transport-wide-cc-extensions |
 | RTP congestion control feedback (CCFB) | RFC 8888 |
 | ECN for RTP over UDP | RFC 6679 |
+
+## License
+
+MIT, see [LICENSE](LICENSE).
