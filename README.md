@@ -1,4 +1,4 @@
-# webrtc-go
+# rtc
 
 WebRTC for Go servers, built on Pion's libraries. The server side is ICE-lite only: it answers connectivity checks but never runs its own, so it works only where clients such as browsers or `pion/webrtc` run full ICE and can reach a public address. That makes it less complete than `pion/webrtc` and useful only for servers.
 

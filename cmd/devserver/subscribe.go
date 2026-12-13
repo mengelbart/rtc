@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/mengelbart/webrtc-go/jsep"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/jsep"
+	"github.com/mengelbart/rtc/transport"
 )
 
 // Payload types and header extension ids of the subscriber offers.
@@ -17,7 +17,7 @@ const (
 	outTransportCC = 2
 	outVideoClock  = 90000
 	outAudioClock  = 48000
-	outCNAME       = "webrtc-go"
+	outCNAME       = "rtc"
 )
 
 // outCodecs are the codecs the server offers on the subscriber transport.

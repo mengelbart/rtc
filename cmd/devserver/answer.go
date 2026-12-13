@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/jsep"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/jsep"
+	"github.com/mengelbart/rtc/transport"
 )
 
 // preferredCodecs lists the codec names the server accepts per media kind, in order of preference.

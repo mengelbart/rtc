@@ -16,7 +16,7 @@ import (
 	"github.com/mengelbart/cca"
 	"github.com/mengelbart/cca/pion/rtcpfb"
 	"github.com/mengelbart/cca/rtpcc"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/transport"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )

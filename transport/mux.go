@@ -5,9 +5,9 @@ import (
 	"net"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/internal/dtls"
-	"github.com/mengelbart/webrtc-go/internal/ice"
-	"github.com/mengelbart/webrtc-go/internal/sock"
+	"github.com/mengelbart/rtc/internal/dtls"
+	"github.com/mengelbart/rtc/internal/ice"
+	"github.com/mengelbart/rtc/internal/sock"
 )
 
 // MuxConfig configures a Mux.

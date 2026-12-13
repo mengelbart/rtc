@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/demux"
-	"github.com/mengelbart/webrtc-go/internal/sock"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/internal/demux"
+	"github.com/mengelbart/rtc/internal/sock"
+	"github.com/mengelbart/rtc/transport"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
 	"github.com/pion/dtls/v4/pkg/crypto/selfsign"

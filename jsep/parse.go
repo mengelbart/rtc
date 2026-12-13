@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/transport"
 	"github.com/pion/sdp/v3"
 )
 

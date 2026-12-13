@@ -12,7 +12,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/mengelbart/webrtc-go/internal/pionlog"
+	"github.com/mengelbart/rtc/internal/pionlog"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
 	"github.com/pion/dtls/v4/pkg/crypto/selfsign"

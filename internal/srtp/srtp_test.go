@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/demux"
-	idtls "github.com/mengelbart/webrtc-go/internal/dtls"
+	"github.com/mengelbart/rtc/internal/demux"
+	idtls "github.com/mengelbart/rtc/internal/dtls"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/crypto/fingerprint"
 	"github.com/pion/dtls/v4/pkg/crypto/selfsign"

@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/mengelbart/webrtc-go/internal/testpeer"
-	"github.com/mengelbart/webrtc-go/jsep"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/internal/testpeer"
+	"github.com/mengelbart/rtc/jsep"
+	"github.com/mengelbart/rtc/transport"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )

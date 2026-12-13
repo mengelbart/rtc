@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/netsim"
-	"github.com/mengelbart/webrtc-go/internal/demux"
+	"github.com/mengelbart/rtc/internal/demux"
 	"github.com/pion/stun/v5"
 )
 

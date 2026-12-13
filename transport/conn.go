@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/internal/demux"
-	"github.com/mengelbart/webrtc-go/internal/dtls"
-	"github.com/mengelbart/webrtc-go/internal/ice"
-	"github.com/mengelbart/webrtc-go/internal/sock"
-	"github.com/mengelbart/webrtc-go/internal/srtp"
+	"github.com/mengelbart/rtc/internal/demux"
+	"github.com/mengelbart/rtc/internal/dtls"
+	"github.com/mengelbart/rtc/internal/ice"
+	"github.com/mengelbart/rtc/internal/sock"
+	"github.com/mengelbart/rtc/internal/srtp"
 )
 
 const (

@@ -4,7 +4,7 @@ package switcher
 import (
 	"time"
 
-	"github.com/mengelbart/webrtc-go/media/keyframe"
+	"github.com/mengelbart/rtc/media/keyframe"
 	"github.com/pion/rtp"
 )
 

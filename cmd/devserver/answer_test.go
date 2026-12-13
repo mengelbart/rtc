@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mengelbart/webrtc-go/jsep"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/jsep"
+	"github.com/mengelbart/rtc/transport"
 )
 
 // chromeLikeOffer is a trimmed publish offer in the shape Chrome sends with max-bundle.

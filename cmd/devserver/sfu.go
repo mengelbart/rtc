@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca/rtpcc"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/transport"
 	"github.com/pion/rtp"
 )
 

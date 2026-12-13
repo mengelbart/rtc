@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca/rtpcc"
-	"github.com/mengelbart/webrtc-go/jsep"
-	"github.com/mengelbart/webrtc-go/media/keyframe"
-	"github.com/mengelbart/webrtc-go/media/pacer"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/jsep"
+	"github.com/mengelbart/rtc/media/keyframe"
+	"github.com/mengelbart/rtc/media/pacer"
+	"github.com/mengelbart/rtc/transport"
 	"github.com/pion/rtcp"
 )
 

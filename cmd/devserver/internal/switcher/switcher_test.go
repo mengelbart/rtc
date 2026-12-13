@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mengelbart/webrtc-go/media/keyframe"
-	"github.com/mengelbart/webrtc-go/media/streams"
+	"github.com/mengelbart/rtc/media/keyframe"
+	"github.com/mengelbart/rtc/media/streams"
 	"github.com/pion/rtp"
 )
 

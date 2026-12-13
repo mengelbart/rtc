@@ -15,7 +15,7 @@ import (
 	"github.com/mengelbart/cca"
 	"github.com/mengelbart/cca/registry"
 	"github.com/mengelbart/cca/rtpcc"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/transport"
 )
 
 //go:embed static

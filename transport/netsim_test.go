@@ -12,8 +12,8 @@ import (
 	"github.com/mengelbart/netsim"
 	"github.com/mengelbart/netsim/delay"
 	"github.com/mengelbart/netsim/ratelimit"
-	"github.com/mengelbart/webrtc-go/internal/testpeer"
-	"github.com/mengelbart/webrtc-go/transport"
+	"github.com/mengelbart/rtc/internal/testpeer"
+	"github.com/mengelbart/rtc/transport"
 )
 
 // impairment is a netsim node that drops packets at random and marks ECT packets as CE, both switchable.
