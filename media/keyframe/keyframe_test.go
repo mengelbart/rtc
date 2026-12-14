@@ -104,6 +104,28 @@ func TestRetry(t *testing.T) {
 	}
 }
 
+func TestRetryRespectsMinInterval(t *testing.T) {
+	r := NewRequester(Config{MinInterval: time.Second, RetryTimeout: time.Millisecond})
+	r.Request(at(0))
+	if r.Poll(at(0)) == nil {
+		t.Fatal("no initial request")
+	}
+	due, ok := r.Next()
+	if !ok || !due.Equal(at(1000)) {
+		t.Fatalf("Next = %v %v, want %v", due, ok, at(1000))
+	}
+	if r.Poll(at(1)) != nil || r.Poll(at(999)) != nil {
+		t.Fatal("retried before min interval")
+	}
+	if r.Poll(at(1000)) == nil {
+		t.Fatal("no retry at min interval")
+	}
+	due, ok = r.Next()
+	if !ok || !due.Equal(at(2000)) {
+		t.Fatalf("Next after retry = %v %v, want %v", due, ok, at(2000))
+	}
+}
+
 func TestClearOnKeyframe(t *testing.T) {
 	r := newTest(false)
 	r.Request(at(0))

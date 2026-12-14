@@ -30,7 +30,8 @@ type Config struct {
 	UseFIR bool
 	// MinInterval is the minimum time between two sent requests. Zero selects DefaultMinInterval.
 	MinInterval time.Duration
-	// RetryTimeout is the time after which an unanswered request is sent again.
+	// RetryTimeout is the time to wait before retrying an unanswered request,
+	// subject to MinInterval.
 	// Zero selects DefaultRetryTimeout.
 	RetryTimeout time.Duration
 }
@@ -88,7 +89,7 @@ func (r *Requester) Next() (time.Time, bool) {
 		}
 		return r.lastSent.Add(r.cfg.MinInterval), true
 	case r.awaiting:
-		return r.lastSent.Add(r.cfg.RetryTimeout), true
+		return r.lastSent.Add(max(r.cfg.RetryTimeout, r.cfg.MinInterval)), true
 	}
 	return time.Time{}, false
 }
