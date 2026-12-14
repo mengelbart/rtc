@@ -65,9 +65,16 @@ func (m *Mux) ECNSupported() bool { return m.sock.ECNSupported() }
 // LocalAddr returns the local address of the socket.
 func (m *Mux) LocalAddr() net.Addr { return m.m.LocalAddr() }
 
-// Close closes the mux. Conns on it stop receiving. It closes the socket
-// only if the mux opened it with ListenMux.
-func (m *Mux) Close() error { return m.m.Close() }
+// Close closes the mux and waits for it to stop reading from the socket. It
+// closes the socket if the mux opened it with ListenMux. After a successful
+// Close, the caller can reuse a socket passed to NewMux.
+func (m *Mux) Close() error {
+	if err := m.m.Close(); err != nil {
+		return err
+	}
+	// Pion closes the wrapper but discards its error.
+	return m.sock.Close()
+}
 
 // Certificate is a DTLS certificate. One certificate can be shared by many
 // transports, so their fingerprints are the same.

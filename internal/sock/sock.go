@@ -6,6 +6,7 @@
 package sock
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -41,9 +42,11 @@ type Conn struct {
 	io    ecnIO
 	owned bool
 
-	// mu orders Close against the read deadline reset of a conn that is not owned.
-	mu     sync.Mutex
-	closed atomic.Bool
+	// readMu lets Close wait for an in-flight read before releasing the socket.
+	readMu    sync.Mutex
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 
 	pendingMu sync.Mutex
 	pending   map[netip.AddrPort]uint8
@@ -90,7 +93,9 @@ func (c *Conn) ReadFrom(b []byte) (int, net.Addr, error) {
 	if len(b) <= trailerLen {
 		return 0, nil, io.ErrShortBuffer
 	}
-	if c.checkClosed() {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.closed.Load() {
 		return 0, nil, net.ErrClosed
 	}
 	payload := b[:len(b)-trailerLen]
@@ -105,10 +110,10 @@ func (c *Conn) ReadFrom(b []byte) (int, net.Addr, error) {
 	} else {
 		n, addr, err = c.conn.ReadFrom(payload)
 	}
+	if c.closed.Load() {
+		return 0, nil, net.ErrClosed
+	}
 	if err != nil {
-		if c.checkClosed() {
-			return 0, nil, net.ErrClosed
-		}
 		return 0, nil, err
 	}
 	if stun.IsMessage(payload[:n]) {
@@ -117,19 +122,6 @@ func (c *Conn) ReadFrom(b []byte) (int, net.Addr, error) {
 	b[n] = ecn & 0x3
 	putTime(b[n+1:n+trailerLen], time.Now())
 	return n + trailerLen, addr, nil
-}
-
-// checkClosed reports whether Close was called. It then clears the read deadline Close set on a conn that is not owned.
-func (c *Conn) checkClosed() bool {
-	if !c.closed.Load() {
-		return false
-	}
-	if !c.owned {
-		c.mu.Lock()
-		_ = c.conn.SetReadDeadline(time.Time{})
-		c.mu.Unlock()
-	}
-	return true
 }
 
 // WriteTo writes one packet. An RTP packet to an address registered with WithECN carries its codepoint.
@@ -166,18 +158,34 @@ func (c *Conn) WithECN(remote net.Addr, ecn uint8, write func() error) error {
 	return write()
 }
 
-// Close closes the wrapped conn if owned. Otherwise it only stops reads on it.
+// Close stops reads and waits for any in-flight read. It closes the wrapped
+// conn if owned. Otherwise, it clears the temporary deadline used to wake the read.
 func (c *Conn) Close() error {
-	if c.owned {
+	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		return c.conn.Close()
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed.Swap(true) {
-		return nil
-	}
-	return c.conn.SetReadDeadline(time.Now())
+		if c.owned {
+			c.closeErr = c.conn.Close()
+		} else {
+			c.closeErr = c.conn.SetReadDeadline(time.Now())
+			// The caller may have closed the conn already.
+			if errors.Is(c.closeErr, net.ErrClosed) {
+				c.closeErr = nil
+			}
+		}
+		if c.closeErr != nil {
+			return
+		}
+
+		c.readMu.Lock()
+		defer c.readMu.Unlock()
+		if !c.owned {
+			c.closeErr = c.conn.SetReadDeadline(time.Time{})
+			if errors.Is(c.closeErr, net.ErrClosed) {
+				c.closeErr = nil
+			}
+		}
+	})
+	return c.closeErr
 }
 
 // LocalAddr returns the local address of the wrapped conn.

@@ -257,8 +257,7 @@ func TestMuxLeavesConnOpen(t *testing.T) {
 	if err := mux.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The conn is still usable and has no stale read deadline.
-	time.Sleep(50 * time.Millisecond)
+	// The caller can reuse the socket immediately.
 	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
