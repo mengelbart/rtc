@@ -2,6 +2,7 @@ package jsep
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -227,6 +228,74 @@ func TestFirefoxSessionLevelTransport(t *testing.T) {
 	want := HeaderExtension{ID: 6, URI: "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay", Direction: DirectionRecvOnly}
 	if !reflect.DeepEqual(video.HeaderExtensions[3], want) {
 		t.Errorf("extmap = %+v, want %+v", video.HeaderExtensions[3], want)
+	}
+}
+
+func TestBundleTransportInheritance(t *testing.T) {
+	const otherUfrag = "diff"
+	const otherPwd = "different-password-1234"
+	const base = "v=0\n" +
+		"o=- 1 1 IN IP4 127.0.0.1\n" +
+		"s=-\n" +
+		"t=0 0\n" +
+		"a=group:BUNDLE audio video\n" +
+		"m=video %d UDP/TLS/RTP/SAVPF 96\n" +
+		"a=mid:video\n" +
+		"a=rtpmap:96 VP8/90000\n" +
+		"%s" +
+		"m=audio 9 UDP/TLS/RTP/SAVPF 111\n" +
+		"a=mid:audio\n" +
+		"a=rtpmap:111 opus/48000/2\n" +
+		"a=ice-ufrag:bund\n" +
+		"a=ice-pwd:bundle-password-123456\n" +
+		"a=fingerprint:sha-256 AA:BB\n" +
+		"a=setup:%s\n" +
+		"a=rtcp-mux\n" +
+		"a=rtcp-rsize\n"
+	for _, tc := range []struct {
+		name       string
+		videoPort  int
+		videoAttrs string
+		setup      Setup
+		wantErr    error
+	}{
+		{name: "answer", videoPort: 9, setup: SetupActive},
+		{name: "bundle-only offer", videoAttrs: "a=bundle-only\n", setup: SetupActPass},
+		{name: "offer without negotiation history", videoPort: 9, setup: SetupActPass},
+		{
+			name:       "conflicting ICE credentials",
+			videoPort:  9,
+			videoAttrs: "a=ice-ufrag:" + otherUfrag + "\na=ice-pwd:" + otherPwd + "\n",
+			setup:      SetupActive,
+			wantErr:    ErrTransportMismatch,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := Parse(fmt.Sprintf(base, tc.videoPort, tc.videoAttrs, tc.setup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			video := sectionByMid(t, d, "video")
+			if !video.RTCPRsize {
+				t.Error("video did not inherit rtcp-rsize")
+			}
+			if err := DefaultRules.Check(d); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Check error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				if video.ICE.Ufrag != otherUfrag || video.ICE.Pwd != otherPwd {
+					t.Errorf("video ICE credentials = %+v, want explicitly signaled credentials", video.ICE)
+				}
+				return
+			}
+			if tc.setup == SetupActPass {
+				if _, err := Answer(d, answerLocal(d)); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := CheckAnswer(answerLocal(d), d); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

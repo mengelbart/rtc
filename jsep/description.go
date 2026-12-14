@@ -58,7 +58,7 @@ type Description struct {
 }
 
 // Section is one parsed m-section: its media content plus the transport
-// attributes, resolved against the session level.
+// attributes, resolved against the session level and BUNDLE tag.
 type Section struct {
 	Media
 	Port int `json:"port"`
