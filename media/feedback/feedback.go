@@ -49,7 +49,8 @@ type Config struct {
 	// MaxPackets makes a report due at once when this many packets or sequence numbers are unreported.
 	// Zero means DefaultMaxPackets.
 	MaxPackets int
-	// MaxSize is the largest size in bytes of one RTCP packet. Zero means DefaultMaxSize.
+	// MaxSize is the largest size in bytes of one RTCP packet, including padding.
+	// Zero means DefaultMaxSize. Otherwise, it must be at least 24.
 	MaxSize int
 }
 
@@ -91,8 +92,11 @@ func New(cfg Config) (*Recorder, error) {
 	if cfg.MaxPackets <= 0 {
 		cfg.MaxPackets = DefaultMaxPackets
 	}
-	if cfg.MaxSize <= 0 {
+	if cfg.MaxSize == 0 {
 		cfg.MaxSize = DefaultMaxSize
+	}
+	if cfg.MaxSize < minReportSize {
+		return nil, fmt.Errorf("feedback: max size %d is below the minimum of %d bytes", cfg.MaxSize, minReportSize)
 	}
 	return &Recorder{cfg: cfg}, nil
 }

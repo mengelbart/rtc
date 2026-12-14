@@ -393,6 +393,51 @@ func TestMaxSizeSplit(t *testing.T) {
 	}
 }
 
+func TestMaxSizeIncludesPadding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		maxSize int
+		lastSeq uint16
+		lastAt  time.Duration
+	}{
+		{name: "padding", maxSize: 25, lastSeq: 3, lastAt: 2 * time.Millisecond},
+		{name: "chunk estimate", maxSize: 28, lastSeq: 22, lastAt: 70 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecorder(t, func(c *Config) { c.MaxSize = tc.maxSize })
+			rec(t, r, 1, t0)
+			rec(t, r, 2, t0.Add(time.Millisecond))
+			rec(t, r, tc.lastSeq, t0.Add(tc.lastAt))
+
+			next := int64(1)
+			for _, p := range r.Flush() {
+				fb, entries := decode(t, p)
+				if got := fb.MarshalSize(); got > tc.maxSize {
+					t.Errorf("report size %d exceeds %d", got, tc.maxSize)
+				}
+				for _, e := range entries {
+					wantReceived := next <= 2 || next == int64(tc.lastSeq)
+					if e.seq != next || e.received != wantReceived {
+						t.Fatalf("entry %+v, want sequence %d and received=%v", e, next, wantReceived)
+					}
+					next++
+				}
+			}
+			if next != int64(tc.lastSeq)+1 {
+				t.Fatalf("reports end at %d, want %d", next-1, tc.lastSeq)
+			}
+		})
+	}
+}
+
+func TestMaxSizeMinimum(t *testing.T) {
+	for _, size := range []int{-1, 23} {
+		if _, err := New(Config{ExtensionID: extID, MaxSize: size}); err == nil {
+			t.Errorf("New accepted MaxSize %d", size)
+		}
+	}
+}
+
 func TestRandomReportsCoverAllPackets(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	r := newRecorder(t, func(c *Config) { c.MaxSize = 200 })

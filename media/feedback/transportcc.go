@@ -13,6 +13,8 @@ const (
 	deltaUnit = rtcp.TypeTCCDeltaScaleFactor
 	// fixedSize is the size of the RTCP header and the fixed fields before the chunks.
 	fixedSize = 20
+	// minReportSize fits one status chunk and a two-byte receive delta.
+	minReportSize = fixedSize + 2 + 2
 	// maxStatuses bounds the packet status count of one report.
 	maxStatuses = 8192
 )
@@ -24,13 +26,14 @@ func (r *Recorder) buildTransportCC(base int64, recs []record) (*rtcp.TransportL
 	if recs[0].seq-base >= maxStatuses {
 		base = recs[0].seq
 	}
+	// RTCP packets are padded to a multiple of four bytes.
+	budget := r.cfg.MaxSize &^ 3
 	refMicro := floorDiv(recs[0].at.UnixMicro(), refUnit) * refUnit
 	var (
 		syms   []uint16
 		deltas []int64
 		prev   int64
 		size   = fixedSize
-		used   int
 		// dense estimates the status symbols that need chunk space, a long loss fits one chunk.
 		dense int
 	)
@@ -44,15 +47,11 @@ func (r *Recorder) buildTransportCC(base int64, recs []record) (*rtcp.TransportL
 		}
 		estimatedSize := size + 2*((dense+min(gap, 7)+1+6)/7) + dsz
 		if i > 0 && (len(syms)+gap+1 > maxStatuses || d < math.MinInt16 || d > math.MaxInt16 ||
-			estimatedSize > r.cfg.MaxSize) {
+			estimatedSize > budget) {
 			break
 		}
 		for range gap {
 			syms = append(syms, rtcp.TypeTCCPacketNotReceived)
-		}
-		// With a tight budget, report the leading losses before the first arrival.
-		if i == 0 && gap > 0 && (estimatedSize+3)&^3 > r.cfg.MaxSize {
-			break
 		}
 		sym := rtcp.TypeTCCPacketReceivedSmallDelta
 		if dsz == 2 {
@@ -63,7 +62,27 @@ func (r *Recorder) buildTransportCC(base int64, recs []record) (*rtcp.TransportL
 		dense += min(gap, 7) + 1
 		size += dsz
 		prev = tick
-		used = i + 1
+	}
+
+	used := len(deltas)
+	chunks := encodeChunks(syms)
+	raw := size + 2*len(chunks)
+	// The estimate can miss chunk boundaries. Trim arrivals until the encoded
+	// report fits. If the first arrival does not fit, report its leading losses.
+	for raw > budget {
+		size--
+		if syms[len(syms)-1] == rtcp.TypeTCCPacketReceivedLargeDelta {
+			size--
+		}
+		used--
+		deltas = deltas[:used]
+		if used == 0 {
+			syms = syms[:int(recs[0].seq-base)]
+		} else {
+			syms = syms[:int(recs[used-1].seq-base)+1]
+		}
+		chunks = encodeChunks(syms)
+		raw = size + 2*len(chunks)
 	}
 
 	pkt := &rtcp.TransportLayerCC{
@@ -73,7 +92,7 @@ func (r *Recorder) buildTransportCC(base int64, recs []record) (*rtcp.TransportL
 		PacketStatusCount:  uint16(len(syms)),
 		ReferenceTime:      uint32(floorDiv(refMicro, refUnit)) & 0xffffff,
 		FbPktCount:         r.fbCount,
-		PacketChunks:       encodeChunks(syms),
+		PacketChunks:       chunks,
 	}
 	r.fbCount++
 	n := 0
@@ -83,13 +102,6 @@ func (r *Recorder) buildTransportCC(base int64, recs []record) (*rtcp.TransportL
 		}
 		pkt.RecvDeltas = append(pkt.RecvDeltas, &rtcp.RecvDelta{Type: s, Delta: deltas[n] * deltaUnit})
 		n++
-	}
-	raw := fixedSize + 2*len(pkt.PacketChunks)
-	for _, d := range pkt.RecvDeltas {
-		raw++
-		if d.Type == rtcp.TypeTCCPacketReceivedLargeDelta {
-			raw++
-		}
 	}
 	total := pkt.MarshalSize()
 	pkt.Header = rtcp.Header{
