@@ -17,11 +17,13 @@ const (
 	maxStatuses = 8192
 )
 
-// buildTransportCC builds one report from the start of recs, which is sorted
-// by seq without duplicates, and returns it with the number of records it covers.
-// Losses longer than maxStatuses between two received packets are not reported.
-func (r *Recorder) buildTransportCC(recs []record) (*rtcp.TransportLayerCC, int) {
-	base := recs[0].seq
+// buildTransportCC builds one report starting at base and returns the number of
+// records it covers. recs is sorted by seq without duplicates. A leading gap
+// that exceeds the status budget is skipped.
+func (r *Recorder) buildTransportCC(base int64, recs []record) (*rtcp.TransportLayerCC, int) {
+	if recs[0].seq-base >= maxStatuses {
+		base = recs[0].seq
+	}
 	refMicro := floorDiv(recs[0].at.UnixMicro(), refUnit) * refUnit
 	var (
 		syms   []uint16
@@ -40,14 +42,17 @@ func (r *Recorder) buildTransportCC(recs []record) (*rtcp.TransportLayerCC, int)
 		if d < 0 || d > math.MaxUint8 {
 			dsz = 2
 		}
-		if i > 0 {
-			if len(syms)+gap+1 > maxStatuses || d < math.MinInt16 || d > math.MaxInt16 ||
-				size+2*((dense+min(gap, 7)+1+6)/7)+dsz > r.cfg.MaxSize {
-				break
-			}
+		estimatedSize := size + 2*((dense+min(gap, 7)+1+6)/7) + dsz
+		if i > 0 && (len(syms)+gap+1 > maxStatuses || d < math.MinInt16 || d > math.MaxInt16 ||
+			estimatedSize > r.cfg.MaxSize) {
+			break
 		}
 		for range gap {
 			syms = append(syms, rtcp.TypeTCCPacketNotReceived)
+		}
+		// With a tight budget, report the leading losses before the first arrival.
+		if i == 0 && gap > 0 && (estimatedSize+3)&^3 > r.cfg.MaxSize {
+			break
 		}
 		sym := rtcp.TypeTCCPacketReceivedSmallDelta
 		if dsz == 2 {
@@ -63,7 +68,7 @@ func (r *Recorder) buildTransportCC(recs []record) (*rtcp.TransportLayerCC, int)
 
 	pkt := &rtcp.TransportLayerCC{
 		SenderSSRC:         r.cfg.SenderSSRC,
-		MediaSSRC:          recs[used-1].ssrc,
+		MediaSSRC:          recs[max(used-1, 0)].ssrc,
 		BaseSequenceNumber: uint16(base),
 		PacketStatusCount:  uint16(len(syms)),
 		ReferenceTime:      uint32(floorDiv(refMicro, refUnit)) & 0xffffff,
