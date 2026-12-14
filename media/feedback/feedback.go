@@ -136,7 +136,8 @@ func (r *Recorder) Next() time.Time {
 	if len(r.pending) == 0 {
 		return time.Time{}
 	}
-	oldest, lo, hi := r.pending[0].at, r.pending[0].seq, r.pending[0].seq
+	oldest, hi := r.pending[0].at, r.pending[0].seq
+	lo := min(r.next, hi)
 	for _, p := range r.pending[1:] {
 		if p.at.Before(oldest) {
 			oldest = p.at
@@ -168,15 +169,20 @@ func (r *Recorder) Flush() []rtcp.Packet {
 	recs = dedup(recs)
 	split := sort.Search(len(recs), func(i int) bool { return recs[i].seq >= r.next })
 	var out []rtcp.Packet
-	for _, group := range [][]record{recs[:split], recs[split:]} {
-		for len(group) > 0 {
-			pkt, n := r.buildTransportCC(group)
-			out = append(out, pkt)
-			group = group[n:]
-		}
+	for late := recs[:split]; len(late) > 0; {
+		pkt, n := r.buildTransportCC(late[0].seq, late)
+		out = append(out, pkt)
+		late = late[n:]
 	}
-	if len(recs) > 0 {
-		r.next = max(r.next, recs[len(recs)-1].seq+1)
+	for forward := recs[split:]; len(forward) > 0; {
+		pkt, n := r.buildTransportCC(r.next, forward)
+		out = append(out, pkt)
+		if n == 0 {
+			r.next += int64(pkt.PacketStatusCount)
+		} else {
+			r.next = forward[n-1].seq + 1
+		}
+		forward = forward[n:]
 	}
 	return out
 }

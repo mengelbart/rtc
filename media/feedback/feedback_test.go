@@ -208,7 +208,7 @@ func TestLatePacketReportedAlone(t *testing.T) {
 	}
 	first := r.Flush()
 	rec(t, r, 3, t0.Add(50*time.Millisecond))
-	rec(t, r, 6, t0.Add(51*time.Millisecond))
+	rec(t, r, 7, t0.Add(51*time.Millisecond))
 	second := r.Flush()
 	if len(first) != 1 || len(second) != 2 {
 		t.Fatalf("got %d and %d reports", len(first), len(second))
@@ -218,8 +218,92 @@ func TestLatePacketReportedAlone(t *testing.T) {
 		t.Fatalf("late report %+v %+v", fb, entries)
 	}
 	fb, entries = decode(t, second[1])
-	if fb.BaseSequenceNumber != 6 || len(entries) != 1 || fb.FbPktCount != 2 {
+	if fb.BaseSequenceNumber != 6 || len(entries) != 2 || entries[0].received || !entries[1].received || fb.FbPktCount != 2 {
 		t.Fatalf("report %+v %+v", fb, entries)
+	}
+}
+
+func TestLossBetweenReports(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first uint16
+	}{
+		{name: "in order", first: 1},
+		{name: "wraparound", first: 65534},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecorder(t, nil)
+			rec(t, r, tc.first, t0)
+			r.Flush()
+			at := t0.Add(DefaultInterval)
+			rec(t, r, tc.first+2, at)
+			pkts := r.Poll(at.Add(DefaultInterval))
+			if len(pkts) != 1 {
+				t.Fatalf("got %d reports, want 1", len(pkts))
+			}
+			fb, entries := decode(t, pkts[0])
+			if fb.BaseSequenceNumber != tc.first+1 || len(entries) != 2 ||
+				entries[0].received || !entries[1].received || !near(entries[1].at, at) {
+				t.Fatalf("base %d, entries %+v", fb.BaseSequenceNumber, entries)
+			}
+		})
+	}
+}
+
+func TestLeadingLossSplitsAtSizeLimit(t *testing.T) {
+	r := newRecorder(t, func(c *Config) { c.MaxSize = 24 })
+	rec(t, r, 1, t0)
+	r.Flush()
+	rec(t, r, 20, t0.Add(time.Millisecond))
+	pkts := r.Flush()
+	if len(pkts) != 2 {
+		t.Fatalf("got %d reports, want 2", len(pkts))
+	}
+	fb, entries := decode(t, pkts[0])
+	if fb.BaseSequenceNumber != 2 || len(entries) != 18 || fb.MarshalSize() > 24 {
+		t.Fatalf("base %d, %d entries, size %d", fb.BaseSequenceNumber, len(entries), fb.MarshalSize())
+	}
+	for _, e := range entries {
+		if e.received {
+			t.Errorf("seq %d reported received", e.seq)
+		}
+	}
+	fb, entries = decode(t, pkts[1])
+	if fb.BaseSequenceNumber != 20 || len(entries) != 1 || !entries[0].received || fb.MarshalSize() > 24 {
+		t.Fatalf("base %d, entries %+v, size %d", fb.BaseSequenceNumber, entries, fb.MarshalSize())
+	}
+}
+
+func TestLeadingLossStatusLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		gap      uint16
+		wantBase uint16
+		wantSize int
+	}{
+		{name: "fits", gap: 8191, wantBase: 2, wantSize: 8192},
+		{name: "at limit", gap: 8192, wantBase: 8194, wantSize: 1},
+		{name: "above limit", gap: 8193, wantBase: 8195, wantSize: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecorder(t, nil)
+			rec(t, r, 1, t0)
+			r.Flush()
+			rec(t, r, 2+tc.gap, t0.Add(time.Millisecond))
+			pkts := r.Flush()
+			if len(pkts) != 1 {
+				t.Fatalf("got %d reports, want 1", len(pkts))
+			}
+			fb, entries := decode(t, pkts[0])
+			if fb.BaseSequenceNumber != tc.wantBase || len(entries) != tc.wantSize {
+				t.Fatalf("base %d, %d statuses, want base %d, %d statuses", fb.BaseSequenceNumber, len(entries), tc.wantBase, tc.wantSize)
+			}
+			for i, e := range entries {
+				if e.received != (i == len(entries)-1) {
+					t.Fatalf("seq %d reported received=%t", e.seq, e.received)
+				}
+			}
+		})
 	}
 }
 
@@ -250,11 +334,25 @@ func TestDueEarlyWhenBacklogged(t *testing.T) {
 	}
 }
 
+func TestDueEarlyAfterLeadingLoss(t *testing.T) {
+	r := newRecorder(t, func(c *Config) { c.MaxPackets = 10 })
+	rec(t, r, 1, t0)
+	r.Flush()
+	at := t0.Add(time.Millisecond)
+	rec(t, r, 11, at)
+	if got := r.Next(); !got.Equal(at) {
+		t.Fatalf("next %v, want %v", got, at)
+	}
+	if pkts := r.Poll(at); len(pkts) != 1 {
+		t.Fatalf("got %d reports, want 1", len(pkts))
+	}
+}
+
 func TestLargeDeltaAndSplit(t *testing.T) {
 	r := newRecorder(t, nil)
 	rec(t, r, 1, t0)
 	rec(t, r, 2, t0.Add(100*time.Millisecond))
-	rec(t, r, 3, t0.Add(20*time.Second))
+	rec(t, r, 4, t0.Add(20*time.Second))
 	pkts := r.Flush()
 	if len(pkts) != 2 {
 		t.Fatalf("got %d reports, want a split before the 20 s delta", len(pkts))
@@ -263,7 +361,9 @@ func TestLargeDeltaAndSplit(t *testing.T) {
 	if len(entries) != 2 || fb.RecvDeltas[1].Type != rtcp.TypeTCCPacketReceivedLargeDelta {
 		t.Fatalf("first report %+v", fb)
 	}
-	if _, entries = decode(t, pkts[1]); len(entries) != 1 || !near(entries[0].at, t0.Add(20*time.Second)) {
+	fb, entries = decode(t, pkts[1])
+	if fb.BaseSequenceNumber != 3 || len(entries) != 2 || entries[0].received ||
+		!entries[1].received || !near(entries[1].at, t0.Add(20*time.Second)) {
 		t.Fatalf("second report %+v", entries)
 	}
 }
