@@ -404,14 +404,7 @@ func (t *Conn) run(remoteFingerprints []string, role DTLSRole) {
 	}
 	t.log.Debug("DTLS connected", "role", role, "srtp_profile", fmt.Sprintf("%#04x", d.SRTPProtectionProfile()))
 
-	t.rxMu.Lock()
-	t.rx = keys
-	for _, p := range t.pending {
-		t.deliver(p.kind, p.data, p.meta)
-	}
-	t.pending = nil
-	t.rxMu.Unlock()
-
+	// Enable writes before invoking callbacks for queued packets.
 	t.mu.Lock()
 	if terminal(t.state) {
 		t.mu.Unlock()
@@ -423,6 +416,14 @@ func (t *Conn) run(remoteFingerprints []string, role DTLSRole) {
 		t.setState(StateConnected)
 	}
 	t.mu.Unlock()
+
+	t.rxMu.Lock()
+	t.rx = keys
+	for _, p := range t.pending {
+		t.deliver(p.kind, p.data, p.meta)
+	}
+	t.pending = nil
+	t.rxMu.Unlock()
 
 	select {
 	case <-t.ctx.Done():

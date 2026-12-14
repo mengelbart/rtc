@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -202,6 +205,84 @@ func testMediaExchange(t *testing.T, role transport.DTLSRole) {
 	}
 	if got := recv(t, p.RTCP); !bytes.Equal(got, pli) {
 		t.Fatalf("peer RTCP %x", got)
+	}
+}
+
+type pauseAfterHandshake struct {
+	slog.Handler
+	ready  chan struct{}
+	resume chan struct{}
+}
+
+func (h pauseAfterHandshake) Handle(ctx context.Context, r slog.Record) error {
+	// Hold the connection before it installs the SRTP context so the peer
+	// can send packets that will take the queued receive path.
+	if r.Message == "DTLS connected" {
+		close(h.ready)
+		<-h.resume
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func TestReplyToQueuedMedia(t *testing.T) {
+	h := pauseAfterHandshake{
+		Handler: slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}),
+		ready:   make(chan struct{}),
+		resume:  make(chan struct{}),
+	}
+	resume := sync.OnceFunc(func() { close(h.resume) })
+	defer resume()
+	s := newServer(t, transport.Config{Mux: newMux(t), Logger: slog.New(h)})
+	p := testpeer.New(t)
+	rtpReply := rtpPacket(t, 2, 1, "reply")
+	rtcpReply, err := (&rtcp.PictureLossIndication{SenderSSRC: 2, MediaSSRC: 1}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtpResult, rtcpResult := make(chan error, 1), make(chan error, 1)
+	s.OnRTP(func(transport.Packet) {
+		_, err := s.WriteRTP(rtpReply, transport.ECNNotECT)
+		rtpResult <- err
+	})
+	s.OnRTCP(func(transport.Packet) { rtcpResult <- s.WriteRTCP(rtcpReply) })
+
+	if err := s.Start(p.Parameters(), transport.DTLSServer); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	if err := p.Connect(ctx, s.LocalParameters()); err != nil {
+		t.Fatal(err)
+	}
+	recv(t, h.ready)
+	if err := p.WriteRTP(rtpPacket(t, 1, 1, "early")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteRTCP(rtcpReply); err != nil {
+		t.Fatal(err)
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for s.PendingPackets() < 2 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timeout waiting for queued media")
+		case <-ticker.C:
+		}
+	}
+	resume()
+
+	if err := recv(t, rtpResult); err != nil {
+		t.Fatalf("reply from queued RTP callback: %v", err)
+	}
+	if err := recv(t, rtcpResult); err != nil {
+		t.Fatalf("reply from queued RTCP callback: %v", err)
+	}
+	if got := recv(t, p.RTP); !bytes.Equal(got, rtpReply) {
+		t.Fatalf("peer RTP %x, want %x", got, rtpReply)
+	}
+	if got := recv(t, p.RTCP); !bytes.Equal(got, rtcpReply) {
+		t.Fatalf("peer RTCP %x, want %x", got, rtcpReply)
 	}
 }
 
