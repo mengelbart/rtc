@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -226,6 +227,37 @@ func TestOfferRoundTrip(t *testing.T) {
 	ad.Sections = ad.Sections[1:]
 	if _, err := CheckAnswer(l, ad); !errors.Is(err, ErrIncompatible) {
 		t.Errorf("CheckAnswer with missing section = %v, want ErrIncompatible", err)
+	}
+}
+
+func TestRTCPMuxPayloadTypes(t *testing.T) {
+	for _, tc := range []struct {
+		pt   uint8
+		want error
+	}{
+		{63, nil},
+		{64, ErrRTCPMuxPayloadType},
+		{95, ErrRTCPMuxPayloadType},
+		{96, nil},
+	} {
+		t.Run(strconv.Itoa(int(tc.pt)), func(t *testing.T) {
+			l := Local{Transport: testParams, Media: []Media{{
+				Mid:    "audio",
+				Kind:   KindAudio,
+				Codecs: []Codec{{PayloadType: tc.pt, Name: "opus", ClockRate: 48000, Channels: 2}},
+			}}}
+			if _, err := Offer(l); !errors.Is(err, tc.want) {
+				t.Errorf("Offer error = %v, want %v", err, tc.want)
+			}
+			// Bypass local validation to exercise DefaultRules with every payload type.
+			remote, err := Parse(write(l, SetupActPass))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := DefaultRules.Check(remote); !errors.Is(err, tc.want) {
+				t.Errorf("DefaultRules.Check error = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 

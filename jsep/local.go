@@ -263,6 +263,9 @@ func checkCodecs(codecs []Codec) []error {
 		if c.PayloadType > 127 {
 			errs = append(errs, fmt.Errorf("payload type %d out of range", c.PayloadType))
 		}
+		if err := checkMuxPayloadType(c.PayloadType); err != nil {
+			errs = append(errs, err)
+		}
 		if pts[c.PayloadType] {
 			errs = append(errs, fmt.Errorf("duplicate payload type %d", c.PayloadType))
 		}

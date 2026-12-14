@@ -15,6 +15,7 @@ var (
 	ErrNoMid               = errors.New("missing a=mid")
 	ErrDuplicateMid        = errors.New("duplicate mid")
 	ErrNoRTCPMux           = errors.New("missing a=rtcp-mux")
+	ErrRTCPMuxPayloadType  = errors.New("RTP payload type conflicts with rtcp-mux")
 	ErrUnsupportedKind     = errors.New("unsupported media kind")
 	ErrUnsupportedProtocol = errors.New("unsupported transport protocol")
 	ErrNoICECredentials    = errors.New("missing ICE ufrag or pwd")
@@ -115,6 +116,12 @@ func checkSection(s *Section) []error {
 		}
 		if !s.RTCPMux {
 			errs = append(errs, ErrNoRTCPMux)
+		} else {
+			for _, c := range s.Codecs {
+				if err := checkMuxPayloadType(c.PayloadType); err != nil {
+					errs = append(errs, err)
+				}
+			}
 		}
 		errs = append(errs, checkSources(&s.Media)...)
 	case KindApplication:
@@ -134,6 +141,14 @@ func checkSection(s *Section) []error {
 		errs = append(errs, fmt.Errorf("%w: got %q", ErrSetupRole, s.Setup))
 	}
 	return errs
+}
+
+// With the marker bit set, payload types 64–95 fall in the RTCP range (RFC 5761).
+func checkMuxPayloadType(pt uint8) error {
+	if pt >= 64 && pt <= 95 {
+		return fmt.Errorf("%w: %d", ErrRTCPMuxPayloadType, pt)
+	}
+	return nil
 }
 
 // checkSources rejects plan-b and SSRC simulcast and checks a=simulcast against a=rid.
