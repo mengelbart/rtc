@@ -3,6 +3,7 @@ package jsep
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,50 @@ func Parse(raw string) (*Description, error) {
 		}
 		d.Sections = append(d.Sections, m)
 	}
+	resolveBundleTransport(d, sd.MediaDescriptions)
 	return d, nil
+}
+
+// Fill omitted shared transport attributes from the BUNDLE tag for every
+// accepted member. Parse has no negotiation history, so it also allows these
+// omissions on ordinary sections in an initial offer.
+func resolveBundleTransport(d *Description, media []*sdp.MediaDescription) {
+	for _, group := range d.Bundle {
+		if len(group) < 2 {
+			continue
+		}
+		tag, ok := d.Section(group[0])
+		if !ok || tag.Rejected || tag.BundleOnly {
+			continue
+		}
+		for i, m := range d.Sections {
+			if m == tag || m.Rejected || !slices.Contains(group[1:], m.Mid) {
+				continue
+			}
+			// Keep explicitly signaled attributes so validation can detect
+			// inconsistencies. The tag already includes session defaults.
+			md := media[i]
+			if _, present := md.Attribute("ice-ufrag"); !present {
+				m.ICE.Ufrag = tag.ICE.Ufrag
+			}
+			if _, present := md.Attribute("ice-pwd"); !present {
+				m.ICE.Pwd = tag.ICE.Pwd
+			}
+			if _, present := md.Attribute("ice-options"); !present {
+				m.ICE.Options = slices.Clone(tag.ICE.Options)
+			}
+			if _, present := md.Attribute("fingerprint"); !present {
+				m.Fingerprints = slices.Clone(tag.Fingerprints)
+			}
+			if _, present := md.Attribute("setup"); !present {
+				m.Setup = tag.Setup
+			}
+			if m.Kind == KindAudio || m.Kind == KindVideo {
+				m.RTCPMux = m.RTCPMux || tag.RTCPMux
+				m.RTCPRsize = m.RTCPRsize || tag.RTCPRsize
+			}
+		}
+	}
 }
 
 func parseMedia(md *sdp.MediaDescription, session *Section) (*Section, error) {
