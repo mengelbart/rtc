@@ -11,7 +11,7 @@ const maxHistorySize = 1 << 15
 // entry is one stored packet.
 type entry struct {
 	valid  bool
-	seq    uint16
+	seq    int64 // Extended sequence number, including the wrap cycle.
 	sent   time.Time
 	lastRT time.Time
 	pkt    rtp.Packet
@@ -21,7 +21,7 @@ type entry struct {
 // sequence number. It is not safe for concurrent use.
 type History struct {
 	buf     []entry
-	newest  uint16
+	newest  int64
 	started bool
 }
 
@@ -38,16 +38,24 @@ func NewHistory(size int) *History {
 // Cap returns the capacity in packets.
 func (h *History) Cap() int { return len(h.buf) }
 
-// Add stores a deep copy of pkt with its send time. Storing the same sequence
-// number again replaces the entry.
+// Add stores a deep copy of pkt with its send time. Packets outside the
+// current history window are ignored. Storing the same sequence number
+// again within the window replaces the entry.
 func (h *History) Add(pkt *rtp.Packet, sent time.Time) {
 	seq := pkt.SequenceNumber
-	if !h.started || seq-h.newest < 1<<15 {
-		h.newest = seq
+	if !h.started {
+		h.newest = int64(seq)
 		h.started = true
 	}
+	// Interpret the 16-bit difference relative to the newest packet.
+	delta := int64(int16(seq - uint16(h.newest)))
+	if delta <= -int64(len(h.buf)) {
+		return
+	}
+	extended := h.newest + delta
+	h.newest = max(h.newest, extended)
 	e := &h.buf[int(seq)&(len(h.buf)-1)]
-	*e = entry{valid: true, seq: seq, sent: sent, pkt: *pkt.Clone()}
+	*e = entry{valid: true, seq: extended, sent: sent, pkt: *pkt.Clone()}
 }
 
 // Get returns the stored packet and its send time. The packet is owned by the
@@ -61,11 +69,12 @@ func (h *History) Get(seq uint16) (*rtp.Packet, time.Time, bool) {
 }
 
 func (h *History) lookup(seq uint16) *entry {
-	if !h.started || int(h.newest-seq) >= len(h.buf) {
+	age := int(uint16(h.newest) - seq)
+	if !h.started || age >= len(h.buf) {
 		return nil
 	}
 	e := &h.buf[int(seq)&(len(h.buf)-1)]
-	if !e.valid || e.seq != seq {
+	if !e.valid || e.seq != h.newest-int64(age) {
 		return nil
 	}
 	return e

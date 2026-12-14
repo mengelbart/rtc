@@ -138,6 +138,36 @@ func TestHistoryGapDoesNotServeStale(t *testing.T) {
 	}
 }
 
+func TestHistoryGapAcrossWrapDoesNotServePreviousCycle(t *testing.T) {
+	c := newClock()
+	h := NewHistory(8)
+	for _, seq := range []uint16{3, 20000, 40000, 60000, 4} {
+		h.Add(mkPacket(seq), c.now())
+	}
+	if _, _, ok := h.Get(3); ok {
+		t.Fatal("returned sequence 3 from the previous cycle")
+	}
+
+	c.advance(time.Millisecond)
+	h.Add(mkPacket(3), c.now())
+	if _, sent, ok := h.Get(3); !ok || !sent.Equal(c.now()) {
+		t.Fatalf("late sequence 3 in the current cycle: sent %v, found %t", sent, ok)
+	}
+}
+
+func TestHistoryOutOfWindowAddDoesNotEvict(t *testing.T) {
+	c := newClock()
+	h := NewHistory(8)
+	h.Add(mkPacket(10), c.now())
+	h.Add(mkPacket(2), c.now())
+	if _, _, ok := h.Get(10); !ok {
+		t.Fatal("late sequence 2 evicted sequence 10")
+	}
+	if _, _, ok := h.Get(2); ok {
+		t.Fatal("returned out-of-window sequence 2")
+	}
+}
+
 func TestHistoryOutOfOrderAdd(t *testing.T) {
 	c := newClock()
 	h := NewHistory(8)
