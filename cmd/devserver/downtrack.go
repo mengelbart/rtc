@@ -44,6 +44,7 @@ type downTrack struct {
 	switcher  *switcher.Switcher
 	responder *nack.Responder
 	rewriter  *rewrite.Rewriter
+	vp8       vp8Rewriter
 	// upSince is when the budget started to fit a higher layer, zero while it does not.
 	upSince time.Time
 	rtxSeq  uint16
@@ -101,6 +102,7 @@ func (d *downTrack) forward(rid string, pkt *rtp.Packet, now time.Time) (ssrc ui
 		if res.Switched {
 			d.log.Info("layer switch", "track", d.track.mid, "publisher", d.track.pub.id, "rid", rid)
 			d.rewriter.SwitchTo(res.SSRC)
+			d.vp8.switchLayer()
 		}
 	}
 	h := rtp.Header{Version: 2, Marker: pkt.Marker, PayloadType: pt, SequenceNumber: pkt.SequenceNumber, Timestamp: pkt.Timestamp, SSRC: pkt.SSRC}
@@ -108,6 +110,9 @@ func (d *downTrack) forward(rid string, pkt *rtp.Packet, now time.Time) (ssrc ui
 		return ssrc, need
 	}
 	out := &rtp.Packet{Header: h, Payload: slices.Clone(pkt.Payload)}
+	if d.switcher != nil && len(d.track.rids) > 1 {
+		out.Payload = d.vp8.rewrite(out.Payload)
+	}
 	if len(out.Payload) == 0 {
 		out.Padding, out.PaddingSize = true, paddingSize
 	}
