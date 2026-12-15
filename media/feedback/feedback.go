@@ -156,7 +156,7 @@ func (r *Recorder) Next() time.Time {
 
 // Poll returns the reports due at now and marks their packets as reported.
 // It returns nil if no report is due. Packets that arrive after a report
-// covered a higher sequence number are reported on their own.
+// covered a higher sequence number are reported in separate contiguous runs.
 func (r *Recorder) Poll(now time.Time) []rtcp.Packet {
 	next := r.Next()
 	if next.IsZero() || now.Before(next) {
@@ -174,9 +174,14 @@ func (r *Recorder) Flush() []rtcp.Packet {
 	split := sort.Search(len(recs), func(i int) bool { return recs[i].seq >= r.next })
 	var out []rtcp.Packet
 	for late := recs[:split]; len(late) > 0; {
-		pkt, n := r.buildTransportCC(late[0].seq, late)
-		out = append(out, pkt)
-		late = late[n:]
+		// A gap in a late report would mark previously reported packets as lost.
+		end := contiguousRunLen(late)
+		for run := late[:end]; len(run) > 0; {
+			pkt, n := r.buildTransportCC(run[0].seq, run)
+			out = append(out, pkt)
+			run = run[n:]
+		}
+		late = late[end:]
 	}
 	for forward := recs[split:]; len(forward) > 0; {
 		pkt, n := r.buildTransportCC(r.next, forward)
@@ -189,6 +194,16 @@ func (r *Recorder) Flush() []rtcp.Packet {
 		forward = forward[n:]
 	}
 	return out
+}
+
+// contiguousRunLen returns the number of records before the first gap in recs.
+func contiguousRunLen(recs []record) int {
+	for i := 1; i < len(recs); i++ {
+		if recs[i].seq != recs[i-1].seq+1 {
+			return i
+		}
+	}
+	return len(recs)
 }
 
 // dedup keeps the earliest arrival of each sequence number in recs, which is sorted by seq.
