@@ -21,6 +21,8 @@ import (
 const (
 	// upswitchHold is how long the budget has to fit a higher layer before switching to it.
 	upswitchHold = 3 * time.Second
+	// layerIdle is how long a selected layer can be silent before falling back to an active lower layer.
+	layerIdle = 250 * time.Millisecond
 	// rtxMinInterval is the minimum time between two retransmissions of one packet.
 	rtxMinInterval = 50 * time.Millisecond
 	// paddingSize is the padding of one probe packet.
@@ -198,9 +200,19 @@ func (d *downTrack) allocate(budget uint64, now time.Time) (current, wanted uint
 	default:
 		d.upSince = time.Time{}
 	}
+	rid, ok := d.switcher.Current()
+	if ok && now.Sub(rates.LastPacket(rid)) >= layerIdle {
+		// The rate window can still include a layer that the publisher stopped sending.
+		for i := min(index(rid)-1, index(fits)); i >= 0; i-- {
+			lower := d.track.rids[i]
+			if now.Sub(rates.LastPacket(lower)) < layerIdle {
+				target, d.upSince = lower, time.Time{}
+				break
+			}
+		}
+	}
 	d.switcher.SetTarget(target)
 
-	rid, ok := d.switcher.Current()
 	if !ok {
 		return 0, 0
 	}
