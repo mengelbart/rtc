@@ -20,6 +20,7 @@ type rateWindow struct {
 	bytes [rateBuckets]int
 	index [rateBuckets]int64 // bucket number stored in each slot
 	first int64              // bucket number of the first sample
+	last  time.Time
 }
 
 // NewRates returns an estimator averaging over window, which is split into ten buckets.
@@ -49,6 +50,19 @@ func (r *Rates) Add(rid string, size int, now time.Time) {
 		w.index[slot], w.bytes[slot] = n, 0
 	}
 	w.bytes[slot] += size
+	if now.After(w.last) {
+		w.last = now
+	}
+}
+
+// LastPacket returns the latest arrival time for rid, or the zero time if unseen.
+func (r *Rates) LastPacket(rid string) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w := r.layers[rid]; w != nil {
+		return w.last
+	}
+	return time.Time{}
 }
 
 // Bitrate returns the layer's bitrate in bit/s at now, or 0 if nothing was seen in the window.
