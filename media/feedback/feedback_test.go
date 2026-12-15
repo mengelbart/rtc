@@ -223,6 +223,47 @@ func TestLatePacketReportedAlone(t *testing.T) {
 	}
 }
 
+func TestLateReportsDoNotMarkGapsAsLost(t *testing.T) {
+	r := newRecorder(t, nil)
+	for _, seq := range []uint16{1, 2, 4, 5, 6, 7, 8, 9, 11} {
+		rec(t, r, seq, t0.Add(time.Duration(seq)*time.Millisecond))
+	}
+	r.Flush()
+	lateAt := t0.Add(DefaultInterval)
+	rec(t, r, 3, lateAt)
+	rec(t, r, 10, lateAt.Add(time.Millisecond))
+
+	pkts := r.Flush()
+	if len(pkts) != 2 {
+		t.Fatalf("got %d late reports, want 2", len(pkts))
+	}
+	for i, seq := range []uint16{3, 10} {
+		fb, entries := decode(t, pkts[i])
+		if fb.BaseSequenceNumber != seq || len(entries) != 1 || !entries[0].received {
+			t.Errorf("base %d, entries %+v, want only sequence %d received", fb.BaseSequenceNumber, entries, seq)
+		}
+	}
+}
+
+func TestConsecutiveLatePacketsShareReport(t *testing.T) {
+	r := newRecorder(t, nil)
+	rec(t, r, 1, t0)
+	rec(t, r, 4, t0.Add(time.Millisecond))
+	r.Flush()
+	lateAt := t0.Add(DefaultInterval)
+	rec(t, r, 2, lateAt)
+	rec(t, r, 3, lateAt.Add(time.Millisecond))
+
+	pkts := r.Flush()
+	if len(pkts) != 1 {
+		t.Fatalf("got %d late reports, want 1", len(pkts))
+	}
+	fb, entries := decode(t, pkts[0])
+	if fb.BaseSequenceNumber != 2 || len(entries) != 2 || !entries[0].received || !entries[1].received {
+		t.Errorf("base %d, entries %+v, want sequences 2 and 3 received", fb.BaseSequenceNumber, entries)
+	}
+}
+
 func TestLossBetweenReports(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
