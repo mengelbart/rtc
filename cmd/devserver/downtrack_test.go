@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"math"
 	"testing"
@@ -8,6 +9,9 @@ import (
 
 	"github.com/mengelbart/rtc/cmd/devserver/internal/switcher"
 	"github.com/mengelbart/rtc/jsep"
+	"github.com/mengelbart/rtc/media/pacer"
+	"github.com/mengelbart/rtc/transport"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
 
@@ -45,5 +49,43 @@ func TestDownTrackFallsBackWhenLayerStops(t *testing.T) {
 	keyframe.SSRC = 1
 	if !d.switcher.Process("q", keyframe).Switched {
 		t.Fatal("expected to switch on the q keyframe")
+	}
+}
+
+func TestDownTrackRetransmitsOnceWhileQueued(t *testing.T) {
+	for _, rtx := range []bool{false, true} {
+		p := pacer.New(nil, func([]byte, transport.ECN) (time.Time, error) { return time.Now(), nil }, pacer.Options{})
+		d := newDownTrack(slog.New(slog.DiscardHandler), &track{kind: jsep.KindVideo, rids: []string{""}}, nil)
+		d.activate(p, rtx)
+		now := time.Now()
+		d.responder.Record(&rtp.Packet{Header: rtp.Header{SSRC: d.ssrc, SequenceNumber: 7}, Payload: []byte{1}}, now)
+		nack := &rtcp.TransportLayerNack{MediaSSRC: d.ssrc, Nacks: []rtcp.NackPair{{PacketID: 7}}}
+
+		d.retransmit(nack, now)
+		first := d.pending[7]
+		if first == nil || !p.Queued(first) {
+			t.Fatalf("rtx=%v: retransmission not queued", rtx)
+		}
+		d.retransmit(nack, now.Add(rtxMinInterval))
+		if d.pending[7] != first {
+			t.Fatalf("rtx=%v: queued a second copy", rtx)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = p.Run(ctx)
+		}()
+		for p.Queued(first) {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+		<-done
+
+		d.retransmit(nack, now.Add(2*rtxMinInterval))
+		if d.pending[7] == first || !p.Queued(d.pending[7]) {
+			t.Fatalf("rtx=%v: no retransmission after the first one was sent", rtx)
+		}
 	}
 }

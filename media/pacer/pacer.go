@@ -72,6 +72,8 @@ type Pacer struct {
 	sender *rtpcc.Sender // nil sends unpaced
 	conv   rtcpfb.Converter
 	queue  []*rtp.Packet
+	// queued holds the packets in queue.
+	queued map[*rtp.Packet]struct{}
 	// seq is the next transport-wide sequence number without a sender.
 	seq uint16
 	// lastActivity is the time of the latest send or feedback report.
@@ -96,10 +98,11 @@ func New(ctrl rtpcc.NewControllerFunc, write WriteFunc, opts Options) *Pacer {
 		opts.Logger = slog.Default()
 	}
 	p := &Pacer{
-		opts:  opts,
-		write: write,
-		epoch: time.Now(),
-		wake:  make(chan struct{}, 1),
+		opts:   opts,
+		write:  write,
+		epoch:  time.Now(),
+		wake:   make(chan struct{}, 1),
+		queued: map[*rtp.Packet]struct{}{},
 	}
 	if ctrl != nil {
 		p.sender = rtpcc.NewSender(ctrl, opts.MaxDatagramSize, opts.Tracer)
@@ -117,8 +120,17 @@ func (p *Pacer) Enqueue(pkt *rtp.Packet) error {
 		return ErrQueueFull
 	}
 	p.queue = append(p.queue, pkt)
+	p.queued[pkt] = struct{}{}
 	p.signal()
 	return nil
+}
+
+// Queued reports whether pkt, as passed to Enqueue, is still waiting to be sent.
+func (p *Pacer) Queued(pkt *rtp.Packet) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.queued[pkt]
+	return ok
 }
 
 // HandleRTCP processes the transport-cc and CCFB reports in pkts, received at
@@ -226,6 +238,7 @@ func (p *Pacer) next(now time.Time) ([]byte, uint64, time.Time) {
 		pkt := p.queue[0]
 		p.queue[0] = nil
 		p.queue = p.queue[1:]
+		delete(p.queued, pkt)
 		out, seq, err := p.prepare(pkt, now)
 		if err != nil {
 			p.opts.Logger.Warn("pacer: dropping packet", "ssrc", pkt.SSRC, "error", err)

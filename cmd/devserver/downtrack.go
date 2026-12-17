@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"log/slog"
 	"math"
 	"math/rand/v2"
@@ -25,6 +26,8 @@ const (
 	layerIdle = 250 * time.Millisecond
 	// rtxMinInterval is the minimum time between two retransmissions of one packet.
 	rtxMinInterval = 50 * time.Millisecond
+	// rtxPending is the number of retransmissions remembered while they wait in the pacer.
+	rtxPending = 512
 	// paddingSize is the padding of one probe packet.
 	paddingSize = 255
 )
@@ -48,6 +51,8 @@ type downTrack struct {
 	// upSince is when the budget started to fit a higher layer, zero while it does not.
 	upSince time.Time
 	rtxSeq  uint16
+	// pending holds the latest retransmission of each packet, indexed by sequence number.
+	pending [rtxPending]*rtp.Packet
 	// lastTS is the timestamp of the latest forwarded packet, valid if sent.
 	lastTS uint32
 	sent   bool
@@ -139,6 +144,16 @@ func (d *downTrack) retransmit(n *rtcp.TransportLayerNack, now time.Time) {
 		return
 	}
 	for _, pkt := range d.responder.HandleNACK(n, rtxMinInterval, now) {
+		seq := pkt.SequenceNumber
+		if d.rtx {
+			// An RTX payload starts with the original sequence number.
+			seq = binary.BigEndian.Uint16(pkt.Payload)
+		}
+		last := &d.pending[seq%rtxPending]
+		if *last != nil && d.pacer.Queued(*last) && originalSeq(*last, d.rtx) == seq {
+			continue
+		}
+		*last = pkt
 		if d.rtx {
 			// Probes share the sequence number space of the retransmissions.
 			pkt.SequenceNumber = d.rtxSeq
@@ -146,6 +161,14 @@ func (d *downTrack) retransmit(n *rtcp.TransportLayerNack, now time.Time) {
 		}
 		d.enqueue(pkt)
 	}
+}
+
+// originalSeq returns the media sequence number that the retransmission pkt repairs.
+func originalSeq(pkt *rtp.Packet, rtx bool) uint16 {
+	if rtx {
+		return binary.BigEndian.Uint16(pkt.Payload)
+	}
+	return pkt.SequenceNumber
 }
 
 // probe enqueues one padding-only packet on the RTX stream and returns its size, 0 if the stream
