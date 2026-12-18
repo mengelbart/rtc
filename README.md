@@ -46,7 +46,7 @@ A server connection goes through these steps:
 
 `jsep.DefaultRules` accepts one BUNDLE group with rtcp-mux, `UDP/TLS/RTP/SAVPF`, and simulcast via RID and `a=simulcast`. It rejects everything else with an error. Applications can replace the rules.
 
-For congestion control, create a `cca` controller per sending connection from `cca/registry` and hand its constructor to `media/pacer`. The pacer assigns transport-wide sequence numbers and reads the client's feedback. On receiving connections, `media/feedback` builds transport-cc reports from the receive times `transport` reports.
+For congestion control, create a `cca` GCC controller per sending connection from `cca/registry` and hand its constructor to `media/pacer`. The pacer assigns transport-wide sequence numbers and reads the client's feedback. On receiving connections, `media/feedback` builds transport-cc reports from the receive times `transport` reports.
 
 ## Reference SFU
 
@@ -63,7 +63,7 @@ Open http://localhost:8080 in two tabs and publish in both. Every client's camer
 | --- | --- |
 | `-http` | HTTP listen address, default `localhost:8080` |
 | `-udp` | UDP listen address of the mux, default `:50000` |
-| `-cc` | Congestion controller of the subscriber connections: `copa` (default), `gcc` or `none` |
+| `-cc` | Congestion controller of the subscriber connections: `gcc` (default) or `none` |
 | `-handler log` | Only log signaling messages |
 | `-nat1to1` | Advertised IPs behind a 1:1 NAT |
 | `-loopback` | Advertise loopback host candidates |

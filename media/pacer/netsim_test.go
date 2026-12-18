@@ -30,7 +30,7 @@ func link(rate float64) []netsim.Node {
 
 // run sends media at the pacer's rate over a link with the given capacity and
 // returns the rate received after the first half of duration.
-func run(t *testing.T, controller string, capacity float64, duration time.Duration) float64 {
+func run(t *testing.T, capacity float64, duration time.Duration) float64 {
 	t.Helper()
 	const extID = 1
 	n := netsim.NewNet(link(capacity), link(10_000_000))
@@ -50,10 +50,7 @@ func run(t *testing.T, controller string, capacity float64, duration time.Durati
 
 	p := pacer.New(
 		func(cfg cca.Config) cca.Controller {
-			c, ok := registry.New(controller, cfg)
-			if !ok {
-				t.Fatalf("unknown controller %q", controller)
-			}
+			c, _ := registry.New("gcc", cfg)
 			return c
 		},
 		func(b []byte, _ transport.ECN) (time.Time, error) {
@@ -146,17 +143,15 @@ func run(t *testing.T, controller string, capacity float64, duration time.Durati
 }
 
 func TestRateFollowsLink(t *testing.T) {
-	for _, controller := range registry.Names() {
-		for _, capacity := range []float64{600_000, 3_000_000} {
-			t.Run(fmt.Sprintf("%s/%.0f", controller, capacity), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					got := run(t, controller, capacity, time.Minute)
-					t.Logf("received %.0f bit/s of %.0f", got, capacity)
-					if got < 0.85*capacity || got > 1.01*capacity {
-						t.Errorf("received %.0f bit/s on a %.0f bit/s link", got, capacity)
-					}
-				})
+	for _, capacity := range []float64{600_000, 3_000_000} {
+		t.Run(fmt.Sprintf("%.0f", capacity), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				got := run(t, capacity, time.Minute)
+				t.Logf("received %.0f bit/s of %.0f", got, capacity)
+				if got < 0.85*capacity || got > 1.01*capacity {
+					t.Errorf("received %.0f bit/s on a %.0f bit/s link", got, capacity)
+				}
 			})
-		}
+		})
 	}
 }

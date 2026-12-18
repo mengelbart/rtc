@@ -98,13 +98,13 @@ func (s *simTransport) WriteRTCP(b []byte) error {
 func (s *simTransport) Close() error { return s.conn.Close() }
 
 // simLink returns a server transport and the client's end of a link with the given capacity
-// towards the client.
-func simLink(t *testing.T, capacity float64) (*simTransport, *netsim.PacketConn, net.Addr, *netsim.Net) {
+// towards the client and the given one-way delay.
+func simLink(t *testing.T, capacity float64, oneWayDelay time.Duration) (*simTransport, *netsim.PacketConn, net.Addr, *netsim.Net) {
 	t.Helper()
 	link := func(rate float64) []netsim.Node {
 		return []netsim.Node{
 			netsim.NewQueueNode(ratelimit.NewQueue(rate, 1500, int(rate/8/10), false)), // 100 ms queue
-			netsim.NewQueueNode(delay.NewQueue(20 * time.Millisecond)),
+			netsim.NewQueueNode(delay.NewQueue(oneWayDelay)),
 		}
 	}
 	n := netsim.NewNet(link(capacity), link(10_000_000))
@@ -187,9 +187,9 @@ type simReceived struct {
 	switches, badSwitches int
 }
 
-// simSubscribe receives on conn, returns transport-cc reports and counts the layers until conn closes.
-func simSubscribe(t *testing.T, conn *netsim.PacketConn, server net.Addr, half time.Time, got *simReceived) {
-	rec, err := feedback.New(feedback.Config{ExtensionID: outTransportCC})
+// simSubscribe receives on conn, returns transport-cc reports every interval and counts the layers until conn closes.
+func simSubscribe(t *testing.T, conn *netsim.PacketConn, server net.Addr, interval time.Duration, half time.Time, got *simReceived) {
+	rec, err := feedback.New(feedback.Config{ExtensionID: outTransportCC, Interval: interval})
 	if err != nil {
 		t.Error(err)
 		return
@@ -237,7 +237,7 @@ func simSubscribe(t *testing.T, conn *netsim.PacketConn, server net.Addr, half t
 }
 
 // runSim publishes simulcast video to one subscriber per capacity and returns what each received.
-func runSim(t *testing.T, controller string, duration time.Duration, capacities ...float64) []simReceived {
+func runSim(t *testing.T, oneWayDelay, interval, duration time.Duration, capacities ...float64) []simReceived {
 	t.Helper()
 	// Transports are created in the order publisher, subscriber for each client.
 	var (
@@ -247,7 +247,7 @@ func runSim(t *testing.T, controller string, duration time.Duration, capacities 
 		nets       []*netsim.Net
 	)
 	add := func(capacity float64) {
-		tr, conn, server, n := simLink(t, capacity)
+		tr, conn, server, n := simLink(t, capacity, oneWayDelay)
 		transports, conns, servers, nets = append(transports, tr), append(conns, conn), append(servers, server), append(nets, n)
 	}
 	add(10_000_000)
@@ -260,7 +260,7 @@ func runSim(t *testing.T, controller string, duration time.Duration, capacities 
 	s := newSFU(slog.New(slog.DiscardHandler), func(*slog.Logger) (transportConn, error) {
 		next++
 		return transports[next-1], nil
-	}, newController(controller))
+	}, newGCC)
 
 	publisherPeer := newFakePeer("pub")
 	if err := s.Handle(publisherPeer, Message{Type: TypePublishOffer, SDP: ridOffer()}); err != nil {
@@ -286,7 +286,7 @@ func runSim(t *testing.T, controller string, duration time.Duration, capacities 
 			t.Fatal(err)
 		}
 		c := 3 + 2*i
-		wg.Go(func() { simSubscribe(t, conns[c], servers[c], half, &got[i]) })
+		wg.Go(func() { simSubscribe(t, conns[c], servers[c], interval, half, &got[i]) })
 		if err := s.Handle(p, Message{Type: TypeSubscribeAnswer, SDP: browserAnswer(t, offer, "ufrag", "passwordpasswordpassword", "sha-256 AB:CD", true)}); err != nil {
 			t.Fatal(err)
 		}
@@ -306,10 +306,16 @@ func runSim(t *testing.T, controller string, duration time.Duration, capacities 
 }
 
 func TestLayerSelection(t *testing.T) {
-	for _, controller := range []string{"copa", "gcc"} {
-		t.Run(controller, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		oneWayDelay, interval time.Duration
+	}{
+		{"wan", 20 * time.Millisecond, feedback.DefaultInterval},
+		{"near-zero RTT", 100 * time.Microsecond, 100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				got := runSim(t, controller, time.Minute, 5_000_000, 900_000, 350_000)
+				got := runSim(t, tc.oneWayDelay, tc.interval, time.Minute, 5_000_000, 900_000, 350_000)
 				for i, want := range []int{2, 1, 0} {
 					r := got[i]
 					total := r.packets[0] + r.packets[1] + r.packets[2]
