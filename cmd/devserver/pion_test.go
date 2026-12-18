@@ -250,11 +250,10 @@ func TestPionSimulcast(t *testing.T) {
 }
 
 // TestPionGCCRampUp checks that the server's transport-cc feedback raises the estimate of a
-// publisher running GCC until it sends all three layers, and that the subscriber is switched from the
-// lowest to the highest one. The server sends unpaced, so the switch only depends on the published layers.
+// publisher running GCC until it sends all three layers, and that the paced subscriber is
+// switched from the lowest to the highest one.
 func TestPionGCCRampUp(t *testing.T) {
 	s := newPionServer(t)
-	s.sfu.newController = nil
 	r := newPionRig(t, s, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true})
 	other := newPionRig(t, s, pionclient.Config{NoAudio: true})
 	connect(r, other)

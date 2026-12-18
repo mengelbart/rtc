@@ -3,8 +3,8 @@ module github.com/mengelbart/rtc
 go 1.27
 
 require (
-	github.com/mengelbart/cca v0.0.0-20261212112729-6a1ea9a66b51
-	github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261212112729-6a1ea9a66b51
+	github.com/mengelbart/cca v0.0.0-20261217202438-a9d7a3dd716e
+	github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261217202438-a9d7a3dd716e
 	github.com/mengelbart/netsim v0.0.0-20261212115922-9e36af7e35ee
 	github.com/pion/dtls/v4 v4.0.3
 	github.com/pion/ice/v5 v5.0.0-rc.11

@@ -137,7 +137,7 @@ func newTestSFU(t *testing.T) (*sfu, transport.Config) {
 		t.Fatal(err)
 	}
 	cfg := transport.Config{Mux: mux, Certificate: cert, IncludeLoopback: true}
-	return newSFU(log, newTransport(cfg), newController("copa")), cfg
+	return newSFU(log, newTransport(cfg), newGCC), cfg
 }
 
 // publish sends the client's offer to h and returns the answer.

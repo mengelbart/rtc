@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/mengelbart/cca"
@@ -27,7 +26,7 @@ func main() {
 	nat1to1 := flag.String("nat1to1", "", "comma-separated IPs advertised instead of the host candidate addresses")
 	loopback := flag.Bool("loopback", false, "advertise loopback host candidates")
 	handler := flag.String("handler", "sfu", "message handler: sfu or log")
-	cc := flag.String("cc", "copa", "congestion controller of subscribers: "+strings.Join(registry.Names(), ", ")+" or none")
+	cc := flag.String("cc", "gcc", "congestion controller of subscribers: gcc or none")
 	debug := flag.Bool("debug", false, "log at debug level, including SDP")
 	flag.Parse()
 
@@ -52,12 +51,13 @@ func main() {
 		h = &logHandler{log: log}
 	case "sfu":
 		var ctrl rtpcc.NewControllerFunc
-		if *cc != "none" {
-			if !slices.Contains(registry.Names(), *cc) {
-				log.Error("unknown congestion controller", "cc", *cc)
-				os.Exit(2)
-			}
-			ctrl = newController(*cc)
+		switch *cc {
+		case "gcc":
+			ctrl = newGCC
+		case "none":
+		default:
+			log.Error("unknown congestion controller", "cc", *cc)
+			os.Exit(2)
 		}
 		mux, err := transport.ListenMux(*udpAddr, transport.MuxConfig{Logger: log})
 		if err != nil {
@@ -105,10 +105,8 @@ func newTransport(cfg transport.Config) func(*slog.Logger) (transportConn, error
 	}
 }
 
-// newController returns the constructor of the registered controller name.
-func newController(name string) rtpcc.NewControllerFunc {
-	return func(cfg cca.Config) cca.Controller {
-		c, _ := registry.New(name, cfg)
-		return c
-	}
+// newGCC creates the congestion controller of a subscriber.
+func newGCC(cfg cca.Config) cca.Controller {
+	c, _ := registry.New("gcc", cfg)
+	return c
 }
