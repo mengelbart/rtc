@@ -77,6 +77,8 @@ Go 1.27 or newer. The library uses `pion/dtls/v4`, `pion/ice/v5` and `pion/stun/
 
 Run `go test ./...` in the root and in `cmd/devserver`, since the root module does not include it. Tests cover recorded Chrome and Firefox SDP under `testdata/`, unit tests per `media` package, the reference SFU against the `pion/webrtc` test client, and loss, rate-limit and ECN tests over [`mengelbart/netsim`](https://github.com/mengelbart/netsim).
 
+`go test -run TestBrowserBandwidthLimit -v -browsers chrome,firefox .` in `cmd/devserver` checks layer switching behind a bandwidth limit in headless Chrome and Firefox. It needs both browsers installed and is skipped without `-browsers`.
+
 ## References
 
 | Topic | Document |
