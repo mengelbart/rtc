@@ -3,7 +3,7 @@ module github.com/mengelbart/rtc/cmd/devserver
 go 1.27
 
 require (
-	github.com/mengelbart/cca v0.0.0-20261217202438-a9d7a3dd716e
+	github.com/mengelbart/cca v0.0.0-20261220131200-33f9d9795c3d
 	github.com/mengelbart/netsim v0.0.0-20261212115922-9e36af7e35ee
 	github.com/mengelbart/rtc v0.0.0
 	github.com/pion/dtls/v4 v4.0.3
@@ -20,7 +20,7 @@ require (
 
 require (
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261217202438-a9d7a3dd716e // indirect
+	github.com/mengelbart/cca/pion/rtcpfb v0.0.0-20261220131200-33f9d9795c3d // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/logging v0.2.4 // indirect
