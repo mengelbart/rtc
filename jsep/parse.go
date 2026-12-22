@@ -178,6 +178,7 @@ func parseMedia(md *sdp.MediaDescription, session *Section) (*Section, error) {
 	if mediaFingerprints != nil {
 		m.Fingerprints = mediaFingerprints
 	}
+	m.Feedback = wildcardFB
 	for i := range m.Codecs {
 		m.Codecs[i].Feedback = append(m.Codecs[i].Feedback, wildcardFB...)
 	}

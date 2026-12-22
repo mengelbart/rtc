@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -396,5 +397,60 @@ func TestDescriptionTransport(t *testing.T) {
 	}
 	if p := d.Transport(); p.ICEUfrag != "" {
 		t.Errorf("all rejected: Transport = %+v", p)
+	}
+}
+
+func TestWildcardFeedback(t *testing.T) {
+	l := subscriberLocal()
+	l.Media = l.Media[:2]
+	for i := range l.Media {
+		l.Media[i].Feedback = []string{FeedbackCCFB}
+	}
+	sdp, err := Offer(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(sdp, "a=rtcp-fb:* ack ccfb\r\n"); got != len(l.Media) {
+		t.Fatalf("%d wildcard lines for %d sections:\n%s", got, len(l.Media), sdp)
+	}
+	d, err := Parse(sdp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range d.Sections {
+		if !reflect.DeepEqual(s.Feedback, []string{FeedbackCCFB}) {
+			t.Errorf("section %d feedback %v", i, s.Feedback)
+		}
+		for _, c := range s.Codecs {
+			if !slices.Contains(c.Feedback, FeedbackCCFB) {
+				t.Errorf("payload type %d feedback %v lacks the wildcard value", c.PayloadType, c.Feedback)
+			}
+		}
+		// A parsed section is written back without repeating the wildcard value per codec.
+		l.Media[i] = s.Media
+	}
+	again, err := Offer(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(again, FeedbackCCFB); got != len(l.Media) {
+		t.Errorf("%q written %d times for %d sections:\n%s", FeedbackCCFB, got, len(l.Media), again)
+	}
+}
+
+func TestHasFeedback(t *testing.T) {
+	codecs := []Codec{{PayloadType: 96, Feedback: []string{FeedbackNACK}}, {PayloadType: 98, Feedback: []string{FeedbackCCFB}}}
+	for _, tc := range []struct {
+		name string
+		m    Media
+		want bool
+	}{
+		{"none", Media{Codecs: codecs[:1]}, false},
+		{"codec", Media{Codecs: codecs}, true},
+		{"wildcard", Media{Codecs: codecs[:1], Feedback: []string{FeedbackCCFB}}, true},
+	} {
+		if got := tc.m.HasFeedback(FeedbackCCFB); got != tc.want {
+			t.Errorf("%s: HasFeedback = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

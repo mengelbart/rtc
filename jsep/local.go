@@ -438,8 +438,13 @@ func (w *sdpWriter) rtp(m *Media) {
 			w.line("a=fmtp:%d %s", c.PayloadType, c.Fmtp)
 		}
 		for _, fb := range c.Feedback {
-			w.line("a=rtcp-fb:%d %s", c.PayloadType, fb)
+			if !slices.Contains(m.Feedback, fb) {
+				w.line("a=rtcp-fb:%d %s", c.PayloadType, fb)
+			}
 		}
+	}
+	for _, fb := range m.Feedback {
+		w.line("a=rtcp-fb:* %s", fb)
 	}
 	for _, r := range m.RIDs {
 		if r.Params != "" {
