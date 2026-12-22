@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,22 +20,39 @@ import (
 	"github.com/mengelbart/rtc/transport"
 )
 
-var browsers = flag.String("browsers", "", "comma-separated browsers for TestBrowserBandwidthLimit: chrome, firefox")
+var browsers = flag.String("browsers", "", "comma-separated browsers for the browser tests: chrome, firefox")
 
-const (
-	// browserCap is the capacity towards the subscriber while it is limited, in bit/s.
-	browserCap = 320_000
-	// relayQueue is the longest time a packet waits in the relay.
-	relayQueue = 200 * time.Millisecond
-	// relayDelay is the one-way delay towards the subscriber.
-	relayDelay = 10 * time.Millisecond
-)
+// browserCap is the capacity towards the subscriber in TestBrowserBandwidthLimit while it is limited, in bit/s.
+const browserCap = 320_000
 
-// udpRelay forwards datagrams between clients and a server, with a limited capacity towards the clients.
+// link describes the path a udpRelay emulates.
+type link struct {
+	// rate is the capacity towards the clients in bit/s, 0 is unlimited.
+	rate int64
+	// rtt is the round-trip time without queueing. The relay adds all of it towards the clients.
+	rtt time.Duration
+	// queue is the longest time a packet waits for the capacity.
+	queue time.Duration
+}
+
+// wanProfiles are the paths of TestBrowserWAN. 600 kbit/s is below the highest layer of Chrome's fake
+// camera, 2 Mbit/s is above all layers.
+var wanProfiles = []struct {
+	name string
+	link link
+}{
+	{"dsl", link{rate: 600_000, rtt: 30 * time.Millisecond, queue: 100 * time.Millisecond}},
+	{"bufferbloat", link{rate: 600_000, rtt: 50 * time.Millisecond, queue: 500 * time.Millisecond}},
+	{"shallow-queue", link{rate: 600_000, rtt: 50 * time.Millisecond, queue: 30 * time.Millisecond}},
+	{"intercontinental", link{rate: 2_000_000, rtt: 150 * time.Millisecond, queue: 200 * time.Millisecond}},
+}
+
+// udpRelay forwards datagrams between clients and a server over an emulated link towards the clients.
 type udpRelay struct {
 	conn   *net.UDPConn
 	server *net.UDPAddr
-	// rate is the capacity towards the clients in bit/s, 0 is unlimited.
+	link   link
+	// rate is the current capacity towards the clients, it starts as link.rate.
 	rate    atomic.Int64
 	dropped atomic.Int64
 
@@ -43,6 +61,33 @@ type udpRelay struct {
 	// free is when the link finishes the latest accepted packet.
 	free time.Time
 	down chan relayed
+	log  []relayedPacket
+}
+
+// relayedPacket records one packet towards a client, wait is the time it queued for the capacity.
+type relayedPacket struct {
+	at   time.Time
+	size int
+	wait time.Duration
+}
+
+// usage returns the rate in bit/s and the median and 95th percentile queueing delay between two times.
+func (r *udpRelay) usage(from, to time.Time) (rate float64, p50, p95 time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var size int
+	var waits []time.Duration
+	for _, p := range r.log {
+		if !p.at.Before(from) && p.at.Before(to) {
+			size += p.size
+			waits = append(waits, p.wait)
+		}
+	}
+	if len(waits) == 0 {
+		return 0, 0, 0
+	}
+	slices.Sort(waits)
+	return float64(size) * 8 / to.Sub(from).Seconds(), waits[len(waits)/2], waits[len(waits)*95/100]
 }
 
 type relayed struct {
@@ -62,13 +107,14 @@ func hostIP() net.IP {
 	return net.IPv4(127, 0, 0, 1)
 }
 
-func newUDPRelay(t *testing.T, server net.Addr) *udpRelay {
+func newUDPRelay(t *testing.T, server net.Addr, l link) *udpRelay {
 	t.Helper()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: hostIP()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &udpRelay{conn: conn, server: server.(*net.UDPAddr), ups: map[string]*net.UDPConn{}, down: make(chan relayed, 1<<14)}
+	r := &udpRelay{conn: conn, server: server.(*net.UDPAddr), link: l, ups: map[string]*net.UDPConn{}, down: make(chan relayed, 1<<14)}
+	r.rate.Store(l.rate)
 	ctx, cancel := context.WithCancel(context.Background())
 	go r.up()
 	go func() {
@@ -130,15 +176,17 @@ func (r *udpRelay) receive(c *net.UDPConn, client *net.UDPAddr) {
 		if r.free.Before(now) {
 			r.free = now
 		}
+		wait := r.free.Sub(now)
 		if rate := r.rate.Load(); rate > 0 {
-			if r.free.Sub(now) > relayQueue {
+			if r.free.Sub(now) > r.link.queue {
 				r.dropped.Add(1)
 				r.mu.Unlock()
 				continue
 			}
 			r.free = r.free.Add(time.Duration(int64(n) * 8 * int64(time.Second) / rate))
 		}
-		r.down <- relayed{r.free.Add(relayDelay), append([]byte(nil), buf[:n]...), client}
+		r.log = append(r.log, relayedPacket{now, n, wait})
+		r.down <- relayed{r.free.Add(r.link.rtt), append([]byte(nil), buf[:n]...), client}
 		r.mu.Unlock()
 	}
 }
@@ -281,9 +329,16 @@ func summary(ss []videoSample) string {
 		b.Freezes-a.Freezes, b.Frozen-a.Frozen, b.PLIs-a.PLIs, b.NACKs-a.NACKs, b.Lost-a.Lost)
 }
 
-// TestBrowserBandwidthLimit checks in real browsers that a subscriber behind a bandwidth limit is
-// switched to a lower layer, keeps playing, and returns to the highest layer after the limit.
-func TestBrowserBandwidthLimit(t *testing.T) {
+// layerBytesJS returns the bytes the publisher sent on each simulcast layer.
+const layerBytesJS = `
+	const sent = {};
+	for (const s of (await pub.getStats()).values()) {
+		if (s.type === 'outbound-rtp' && s.kind === 'video' && s.rid) sent[s.rid] = s.bytesSent;
+	}
+	return sent;`
+
+// forEachBrowser runs f as a subtest for each browser in -browsers.
+func forEachBrowser(t *testing.T, f func(*testing.T, func(*testing.T, string) *browserPage)) {
 	if *browsers == "" {
 		t.Skip("needs -browsers")
 	}
@@ -292,11 +347,21 @@ func TestBrowserBandwidthLimit(t *testing.T) {
 		if open == nil {
 			t.Fatalf("unknown browser %q", name)
 		}
-		t.Run(name, func(t *testing.T) { testBandwidthLimit(t, open) })
+		t.Run(name, func(t *testing.T) { f(t, open) })
 	}
 }
 
-func testBandwidthLimit(t *testing.T, open func(*testing.T, string) *browserPage) {
+// browserSession is a simulcast publisher and a subscriber behind a relay, each in its own browser.
+type browserSession struct {
+	relay                 *udpRelay
+	publisher, subscriber *browserPage
+	start                 time.Time
+	// layer is the RID of the layer sent to the subscriber.
+	layer atomic.Value
+}
+
+func startBrowserSession(t *testing.T, open func(*testing.T, string) *browserPage, l link) *browserSession {
+	t.Helper()
 	mux, err := transport.ListenMux(net.JoinHostPort(hostIP().String(), "0"), transport.MuxConfig{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -307,62 +372,78 @@ func testBandwidthLimit(t *testing.T, open func(*testing.T, string) *browserPage
 		t.Fatal(err)
 	}
 
-	start := time.Now()
-	var layer atomic.Value
-	layer.Store("")
+	b := &browserSession{relay: newUDPRelay(t, mux.LocalAddr(), l), start: time.Now()}
+	b.layer.Store("")
 	log := slog.New(layerLog{slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn}), func(rid string) {
-		layer.Store(rid)
-		t.Logf("%5.1f s: layer %s", time.Since(start).Seconds(), rid)
+		b.layer.Store(rid)
+		t.Logf("%5.1f s: layer %s", time.Since(b.start).Seconds(), rid)
 	}})
-	relay := newUDPRelay(t, mux.LocalAddr())
 	port := func(a net.Addr) string { return fmt.Sprintf(" %d typ host", a.(*net.UDPAddr).Port) }
 	h := &relayHandler{
 		Handler:          newSFU(log, newTransport(transport.Config{Mux: mux, Certificate: cert, IncludeLoopback: true}), newGCC),
 		server:           port(mux.LocalAddr()),
-		relay:            port(relay.conn.LocalAddr()),
+		relay:            port(b.relay.conn.LocalAddr()),
 		relayedPeersByID: map[string]Peer{},
 	}
 	srv := httptest.NewServer(newMux(http.FS(os.DirFS("static").(fs.FS)), h, log))
 	t.Cleanup(srv.Close)
 
-	waitLayer := func(rid string, timeout time.Duration) bool {
-		for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-			if layer.Load() == rid {
-				return true
-			}
-		}
-		return false
-	}
-
-	publisher := open(t, srv.URL)
-	publisher.eval(t, fmt.Sprintf(publishJS, true), nil)
+	b.publisher = open(t, srv.URL)
+	b.publisher.eval(t, fmt.Sprintf(publishJS, true), nil)
 	h.enabled.Store(true)
-	subscriber := open(t, srv.URL)
-	subscriber.eval(t, sampleJS, nil)
-	subscriber.eval(t, fmt.Sprintf(publishJS, false), nil)
-	pageLog := func() string {
-		var s string
-		subscriber.eval(t, "return $('log').textContent", &s)
-		return s
-	}
+	b.subscriber = open(t, srv.URL)
+	b.subscriber.eval(t, sampleJS, nil)
+	b.subscriber.eval(t, fmt.Sprintf(publishJS, false), nil)
+	return b
+}
 
-	if !waitLayer("f", time.Minute) {
-		t.Fatalf("highest layer not reached before the limit\n%s", pageLog())
+func (b *browserSession) waitLayer(rid string, timeout time.Duration) bool {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if b.layer.Load() == rid {
+			return true
+		}
+	}
+	return false
+}
+
+// pageLog returns the log of the subscriber page.
+func (b *browserSession) pageLog(t *testing.T) string {
+	t.Helper()
+	var s string
+	b.subscriber.eval(t, "return $('log').textContent", &s)
+	return s
+}
+
+func (b *browserSession) samples(t *testing.T) []videoSample {
+	t.Helper()
+	var samples []videoSample
+	b.subscriber.eval(t, "return samples", &samples)
+	return samples
+}
+
+// TestBrowserBandwidthLimit checks in real browsers that a subscriber behind a bandwidth limit is
+// switched to a lower layer, keeps playing, and returns to the highest layer after the limit.
+func TestBrowserBandwidthLimit(t *testing.T) { forEachBrowser(t, testBandwidthLimit) }
+
+func testBandwidthLimit(t *testing.T, open func(*testing.T, string) *browserPage) {
+	b := startBrowserSession(t, open, link{rtt: 10 * time.Millisecond, queue: 200 * time.Millisecond})
+	relay, start := b.relay, b.start
+	if !b.waitLayer("f", time.Minute) {
+		t.Fatalf("highest layer not reached before the limit\n%s", b.pageLog(t))
 	}
 	time.Sleep(10 * time.Second)
 	limited := time.Now()
 	t.Logf("%5.1f s: limit to %d bit/s", time.Since(start).Seconds(), browserCap)
 	relay.rate.Store(browserCap)
 	time.Sleep(30 * time.Second)
-	atEnd := layer.Load()
+	atEnd := b.layer.Load()
 	lifted := time.Now()
 	t.Logf("%5.1f s: no limit, relay dropped %d packets", time.Since(start).Seconds(), relay.dropped.Load())
 	relay.rate.Store(0)
-	recovered := waitLayer("f", time.Minute)
+	recovered := b.waitLayer("f", time.Minute)
 	time.Sleep(5 * time.Second)
 
-	var samples []videoSample
-	subscriber.eval(t, "return samples", &samples)
+	samples := b.samples(t)
 	end := time.Now()
 	settled := limited.Add(10 * time.Second)
 	t.Logf("before the limit:  %s", summary(phase(samples, limited.Add(-10*time.Second), limited)))
@@ -391,5 +472,56 @@ func testBandwidthLimit(t *testing.T, open func(*testing.T, string) *browserPage
 		} else if g := longestGap(ss); g > p.limit {
 			t.Errorf("%s: no frame decoded for %v, want at most %v", p.name, g, p.limit)
 		}
+	}
+}
+
+// TestBrowserWAN checks in real browsers that a subscriber behind each of wanProfiles gets a layer
+// that suits the capacity without freezing. It logs how much of the capacity is used.
+func TestBrowserWAN(t *testing.T) {
+	forEachBrowser(t, func(t *testing.T, open func(*testing.T, string) *browserPage) {
+		for _, p := range wanProfiles {
+			t.Run(p.name, func(t *testing.T) { testWAN(t, open, p.link) })
+		}
+	})
+}
+
+func testWAN(t *testing.T, open func(*testing.T, string) *browserPage, l link) {
+	const settle, measure = 20 * time.Second, 20 * time.Second
+	b := startBrowserSession(t, open, l)
+	if !b.waitLayer("q", 20*time.Second) {
+		t.Fatalf("no video\n%s", b.pageLog(t))
+	}
+	time.Sleep(settle)
+	var before, after map[string]int64
+	b.publisher.eval(t, layerBytesJS, &before)
+	from, dropped := time.Now(), b.relay.dropped.Load()
+	time.Sleep(measure)
+	b.publisher.eval(t, layerBytesJS, &after)
+	to := time.Now()
+	atEnd, dropped := b.layer.Load().(string), b.relay.dropped.Load()-dropped
+
+	// A layer that needs at most 70% of the capacity leaves room for audio, overhead and rate changes.
+	rids := []string{"q", "h", "f"}
+	want := "q"
+	for _, rid := range rids {
+		rate := float64(after[rid]-before[rid]) * 8 / to.Sub(from).Seconds()
+		t.Logf("publisher layer %s: %.0f kbit/s", rid, rate/1000)
+		if rate > 0 && rate <= 0.7*float64(l.rate) {
+			want = rid
+		}
+	}
+	ss := phase(b.samples(t), from, to)
+	rate, p50, p95 := b.relay.usage(from, to)
+	t.Logf("link: %.0f kbit/s, %.0f%% of the capacity, queueing delay %v median, %v p95, %d packets dropped",
+		rate/1000, rate/float64(l.rate)*100, p50.Round(time.Millisecond), p95.Round(time.Millisecond), dropped)
+	t.Logf("video: %s", summary(ss))
+
+	if slices.Index(rids, atEnd) < slices.Index(rids, want) {
+		t.Errorf("layer %s at the end, want at least %s", atEnd, want)
+	}
+	if len(ss) < 2 || ss[0].Frames == ss[len(ss)-1].Frames {
+		t.Error("no video")
+	} else if g := longestGap(ss); g > time.Second {
+		t.Errorf("no frame decoded for %v, want at most 1s", g)
 	}
 }
