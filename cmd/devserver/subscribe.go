@@ -53,6 +53,7 @@ func subscribeOffer(sections []*section, p transport.Parameters) jsep.Local {
 			Kind:             s.kind,
 			Direction:        jsep.DirectionInactive,
 			Codecs:           outCodecs[s.kind],
+			Feedback:         []string{jsep.FeedbackCCFB},
 			HeaderExtensions: []jsep.HeaderExtension{{ID: outTransportCC, URI: jsep.ExtTransportCC}},
 		}
 		if d := s.down; d != nil {
@@ -78,6 +79,8 @@ type subscribeAnswer struct {
 	role   transport.DTLSRole
 	// transportCC is set if the client accepted the transport-wide sequence number extension.
 	transportCC bool
+	// ccfb is set if the client accepted CCFB for all media it receives.
+	ccfb bool
 	// receiving and rtx are indexed like the m-sections.
 	receiving, rtx []bool
 }
@@ -95,6 +98,7 @@ func parseSubscribeAnswer(raw string, offer jsep.Local) (subscribeAnswer, error)
 	if a.role, err = jsep.CheckAnswer(offer, d); err != nil {
 		return a, fmt.Errorf("subscribe answer: %w", err)
 	}
+	ccfb := true
 	for _, s := range d.Sections {
 		receiving := !s.Rejected && s.Direction != jsep.DirectionInactive
 		a.receiving = append(a.receiving, receiving)
@@ -102,7 +106,11 @@ func parseSubscribeAnswer(raw string, offer jsep.Local) (subscribeAnswer, error)
 		if _, ok := s.HeaderExtensionID(jsep.ExtTransportCC); ok && receiving {
 			a.transportCC = true
 		}
+		if receiving && !s.HasFeedback(jsep.FeedbackCCFB) {
+			ccfb = false
+		}
 	}
+	a.ccfb = ccfb && slices.Contains(a.receiving, true)
 	a.remote = d.Transport()
 	if len(a.remote.Fingerprints) == 0 {
 		return a, errors.New("subscribe answer has no media")

@@ -91,6 +91,27 @@ func (m *offerMedia) accepted() bool {
 	return m.Codec != nil && !m.Rejected && m.Mid != ""
 }
 
+// receiving reports whether the server receives media on the section.
+func (m *offerMedia) receiving() bool {
+	return m.accepted() && answerDirection(m.Direction) == jsep.DirectionRecvOnly
+}
+
+// ccfb reports whether the server sends CCFB instead of transport-cc, which it does if every
+// section it receives on offers it.
+func (o *offer) ccfb() bool {
+	found := false
+	for _, m := range o.Media {
+		if !m.receiving() {
+			continue
+		}
+		if !m.HasFeedback(jsep.FeedbackCCFB) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // answerDirection returns the receive-side direction for an offered direction.
 func answerDirection(offered jsep.Direction) jsep.Direction {
 	if offered == jsep.DirectionSendOnly || offered == jsep.DirectionSendRecv {
@@ -100,9 +121,14 @@ func answerDirection(offered jsep.Direction) jsep.Direction {
 }
 
 // buildAnswer writes an ICE-lite, DTLS passive answer that receives one codec per accepted m-section,
-// with NACK and RTX for video if offered.
+// with NACK and RTX for video if offered. It accepts either CCFB or transport-cc.
 func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 	l := jsep.Local{Transport: p}
+	ccfb := o.ccfb()
+	extensions := answerExtensions
+	if ccfb {
+		extensions = slices.DeleteFunc(slices.Clone(extensions), func(e jsep.HeaderExtension) bool { return e.URI == jsep.ExtTransportCC })
+	}
 	for _, m := range o.Media {
 		if !m.accepted() {
 			l.Media = append(l.Media, jsep.Media{Mid: m.Mid, Kind: m.Kind, Protocol: m.Protocol, Rejected: true})
@@ -110,12 +136,15 @@ func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 		}
 		c := *m.Codec
 		c.Feedback = nil
-		feedbacks := []string{jsep.FeedbackTransportCC, jsep.FeedbackPLI}
+		feedbacks := []string{jsep.FeedbackPLI}
+		if !ccfb && m.TransportCCExtID != 0 {
+			feedbacks = append(feedbacks, jsep.FeedbackTransportCC)
+		}
 		if m.Kind == jsep.KindVideo {
 			feedbacks = append(feedbacks, jsep.FeedbackNACK)
 		}
 		for _, fb := range feedbacks {
-			if slices.Contains(m.Codec.Feedback, fb) && (fb != jsep.FeedbackTransportCC || m.TransportCCExtID != 0) {
+			if slices.Contains(m.Codec.Feedback, fb) {
 				c.Feedback = append(c.Feedback, fb)
 			}
 		}
@@ -125,7 +154,10 @@ func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 			Protocol:         m.Protocol,
 			Direction:        answerDirection(m.Direction),
 			Codecs:           []jsep.Codec{c},
-			HeaderExtensions: jsep.MatchHeaderExtensions(m.HeaderExtensions, answerExtensions),
+			HeaderExtensions: jsep.MatchHeaderExtensions(m.HeaderExtensions, extensions),
+		}
+		if ccfb && m.HasFeedback(jsep.FeedbackCCFB) {
+			am.Feedback = []string{jsep.FeedbackCCFB}
 		}
 		if m.Kind == jsep.KindVideo && m.RTX != nil {
 			rtx := *m.RTX

@@ -148,9 +148,12 @@ func (s *subscriber) start(a subscribeAnswer) error {
 	}
 	ctrl := s.newController
 	opts := pacer.Options{Logger: s.log}
-	if a.transportCC {
+	switch {
+	case a.ccfb:
+		// Without the extension the client has nothing to report in transport-cc.
+	case a.transportCC:
 		opts.TransportCCExtensionID = outTransportCC
-	} else {
+	default:
 		ctrl = nil
 	}
 	s.pacer = pacer.New(ctrl, s.conn.t.WriteRTP, opts)

@@ -46,7 +46,7 @@ type publisher struct {
 	mu sync.Mutex
 	// unknown holds the SSRCs without a track that were logged.
 	unknown map[uint32]bool
-	// fb records publisher packets for transport-cc, nil if not negotiated.
+	// fb records publisher packets for CCFB or transport-cc, nil if neither is negotiated.
 	fb *feedback.Recorder
 }
 
@@ -81,8 +81,11 @@ func newPublisher(id string, log *slog.Logger, o *offer) *publisher {
 	var ext streams.Extensions
 	// mids holds the mid of each SSRC listed in the a=ssrc lines.
 	mids := map[uint32]string{}
+	if o.ccfb() {
+		p.fb, _ = feedback.New(feedback.Config{Format: feedback.CCFB, SenderSSRC: serverSSRC})
+	}
 	for _, m := range o.Media {
-		if !m.accepted() || m.Direction == jsep.DirectionRecvOnly || m.Direction == jsep.DirectionInactive {
+		if !m.receiving() {
 			continue
 		}
 		if ext.MID == 0 {
@@ -232,7 +235,7 @@ func (p *publisher) onRTP(in transport.Packet) {
 	}
 }
 
-// recordFeedback hands a publisher packet to the transport-cc recorder. The caller holds p.mu.
+// recordFeedback hands a publisher packet to the feedback recorder. The caller holds p.mu.
 func (p *publisher) recordFeedback(in transport.Packet) {
 	if p.fb == nil {
 		return
@@ -253,7 +256,7 @@ func (p *publisher) requestKeyframe(t *track, ssrc uint32) {
 	}
 }
 
-// run sends the due transport-cc reports, NACKs and keyframe requests until the transport closes.
+// run sends the due congestion control reports, NACKs and keyframe requests until the transport closes.
 func (p *publisher) run() {
 	tick := time.NewTicker(publisherTick)
 	defer tick.Stop()

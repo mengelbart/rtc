@@ -322,3 +322,66 @@ func TestParseSubscribeAnswer(t *testing.T) {
 		t.Error("expected error for actpass answer")
 	}
 }
+
+// withCCFB adds CCFB to the first n sections of an SDP.
+func withCCFB(sdp string, n int) string {
+	return strings.Replace(sdp, "a=rtcp-mux\r\n", "a=rtcp-mux\r\na=rtcp-fb:* ack ccfb\r\n", n)
+}
+
+func TestAnswerPicksOneFeedback(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		offer string
+		want  bool
+	}{
+		{"transport-cc", chromeLikeOffer, false},
+		{"CCFB on one section", withCCFB(chromeLikeOffer, 1), false},
+		{"both", withCCFB(chromeLikeOffer, 2), true},
+		{"CCFB", strings.ReplaceAll(withCCFB(chromeLikeOffer, 2), " transport-cc", " x"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, err := parseOffer(tc.offer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, err := buildAnswer(o, testParams)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := jsep.Parse(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range d.Sections {
+				_, ext := s.HeaderExtensionID(jsep.ExtTransportCC)
+				if got := s.HasFeedback(jsep.FeedbackCCFB); got != tc.want {
+					t.Errorf("section %d accepts CCFB: %v, want %v", i, got, tc.want)
+				}
+				if tcc := s.HasFeedback(jsep.FeedbackTransportCC); tcc == tc.want || ext == tc.want {
+					t.Errorf("section %d accepts transport-cc: feedback %v, extension %v, want %v", i, tcc, ext, !tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestSubscribeAnswerCCFB(t *testing.T) {
+	offer := subscribeOffer(testSections(t), testParams)
+	sdp, err := jsep.Offer(offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(sdp, "a=rtcp-fb:* ack ccfb\r\n"); n != 2 {
+		t.Fatalf("CCFB offered on %d of 2 sections", n)
+	}
+	answer := browserAnswer(t, sdp, "u", "pppppppppppppppppppppp", "sha-256 AA:BB", true)
+	for sections, want := range []bool{false, false, true} {
+		a, err := parseSubscribeAnswer(withCCFB(answer, sections), offer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.ccfb != want || !a.transportCC {
+			t.Errorf("CCFB on %d sections: ccfb %v, transport-cc %v, want ccfb %v", sections, a.ccfb, a.transportCC, want)
+		}
+	}
+}

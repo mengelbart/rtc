@@ -34,9 +34,11 @@ type Config struct {
 	// AnswerActive makes the subscriber answer setup:active, as browsers do. Otherwise pion answers
 	// an ICE-lite offer with setup:passive.
 	AnswerActive bool
-	// GCC makes the publisher estimate the bandwidth from transport-cc feedback. A simulcast layer
+	// GCC makes the publisher estimate the bandwidth from the server's feedback. A simulcast layer
 	// above the lowest is only sent once the estimate reaches its threshold.
 	GCC bool
+	// CCFB makes both connections negotiate CCFB (RFC 8888) next to transport-cc.
+	CCFB bool
 }
 
 // Client holds the publisher and subscriber connections.
@@ -85,28 +87,40 @@ var layerIntervals = [3]time.Duration{40 * time.Millisecond, 40 * time.Milliseco
 
 const gccPayloadSize = 1000
 
-// gccOptions returns the API options of a publisher running GCC, which stores its estimator in bwe.
-func gccOptions(bwe *cc.BandwidthEstimator) ([]func(*webrtc.API), error) {
+// apiOptions returns the API options of a connection. If bwe is not nil, the connection runs GCC
+// and stores its estimator there.
+func apiOptions(ccfb bool, bwe *cc.BandwidthEstimator) ([]func(*webrtc.API), error) {
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return nil, err
 	}
 	ir := &interceptor.Registry{}
-	factory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
-		return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(InitialBitrate), gcc.SendSideBWEPacer(gcc.NewNoOpPacer()))
-	})
-	if err != nil {
-		return nil, err
+	if bwe != nil {
+		if err := addGCC(m, ir, bwe); err != nil {
+			return nil, err
+		}
 	}
-	factory.OnNewPeerConnection(func(_ string, e cc.BandwidthEstimator) { *bwe = e })
-	ir.Add(factory)
-	if err := webrtc.ConfigureTWCCHeaderExtensionSender(m, ir); err != nil {
-		return nil, err
+	if ccfb {
+		if err := webrtc.ConfigureCongestionControlFeedback(m, ir); err != nil {
+			return nil, err
+		}
 	}
 	if err := webrtc.RegisterDefaultInterceptors(m, ir); err != nil {
 		return nil, err
 	}
 	return []func(*webrtc.API){webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(ir)}, nil
+}
+
+func addGCC(m *webrtc.MediaEngine, ir *interceptor.Registry, bwe *cc.BandwidthEstimator) error {
+	factory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+		return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(InitialBitrate), gcc.SendSideBWEPacer(gcc.NewNoOpPacer()))
+	})
+	if err != nil {
+		return err
+	}
+	factory.OnNewPeerConnection(func(_ string, e cc.BandwidthEstimator) { *bwe = e })
+	ir.Add(factory)
+	return webrtc.ConfigureTWCCHeaderExtensionSender(m, ir)
 }
 
 func newPC(cfg Config, out chan<- webrtc.ICECandidateInit, opts ...func(*webrtc.API)) (*webrtc.PeerConnection, error) {
@@ -149,19 +163,22 @@ func New(cfg Config) (*Client, error) {
 		SubCandidates: make(chan webrtc.ICECandidateInit, 64),
 		stop:          make(chan struct{}),
 	}
-	var (
-		pubOpts []func(*webrtc.API)
-		err     error
-	)
+	var bwe *cc.BandwidthEstimator
 	if cfg.GCC {
-		if pubOpts, err = gccOptions(&c.bwe); err != nil {
-			return nil, err
-		}
+		bwe = &c.bwe
+	}
+	pubOpts, err := apiOptions(cfg.CCFB, bwe)
+	if err != nil {
+		return nil, err
+	}
+	subOpts, err := apiOptions(cfg.CCFB, nil)
+	if err != nil {
+		return nil, err
 	}
 	if c.Pub, err = newPC(cfg, c.PubCandidates, pubOpts...); err != nil {
 		return nil, err
 	}
-	if c.Sub, err = newPC(cfg, c.SubCandidates); err != nil {
+	if c.Sub, err = newPC(cfg, c.SubCandidates, subOpts...); err != nil {
 		_ = c.Pub.Close()
 		return nil, err
 	}
