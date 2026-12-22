@@ -9,6 +9,8 @@ package feedback
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -23,6 +25,10 @@ const (
 	// TransportCC is the transport-wide congestion control feedback of
 	// draft-holmer-rmcat-transport-wide-cc-extensions-01, an rtcp.TransportLayerCC.
 	TransportCC Format = iota
+	// CCFB is the congestion control feedback of RFC 8888, an
+	// rtcp.CCFeedbackReport. It carries ECN and identifies packets by SSRC and
+	// RTP sequence number.
+	CCFB
 )
 
 // Defaults of Config.
@@ -40,7 +46,8 @@ var ErrNoExtension = errors.New("feedback: packet has no transport-wide sequence
 type Config struct {
 	// Format is the report format.
 	Format Format
-	// ExtensionID is the negotiated id of the transport-wide sequence number header extension.
+	// ExtensionID is the negotiated id of the transport-wide sequence number
+	// header extension. It is only used with TransportCC.
 	ExtensionID uint8
 	// SenderSSRC is the SSRC written as sender of the reports.
 	SenderSSRC uint32
@@ -56,12 +63,21 @@ type Config struct {
 
 // record is one received packet.
 type record struct {
-	// seq is the unwrapped transport-wide sequence number.
-	seq    int64
-	at     time.Time
-	ssrc   uint32
-	rtpSeq uint16
-	ecn    uint8
+	// seq is the unwrapped transport-wide sequence number, or the unwrapped RTP
+	// sequence number with CCFB.
+	seq  int64
+	at   time.Time
+	ssrc uint32
+	ecn  uint8
+}
+
+// sequence is one sequence number space with its unreported packets.
+type sequence struct {
+	// highest is the highest unwrapped sequence number seen.
+	highest int64
+	// next is one past the highest sequence number covered by a report.
+	next    int64
+	pending []record
 }
 
 // Recorder collects received packets and builds feedback reports from them.
@@ -69,22 +85,21 @@ type record struct {
 type Recorder struct {
 	cfg Config
 
-	started bool
-	// highest is the highest unwrapped sequence number seen.
-	highest int64
-	// next is one past the highest sequence number covered by a report.
-	next    int64
-	pending []record
+	// seqs holds one sequence per SSRC with CCFB, and only the key 0 with TransportCC.
+	seqs    map[uint32]*sequence
 	fbCount uint8
 }
 
 // New returns a Recorder for cfg.
 func New(cfg Config) (*Recorder, error) {
-	if cfg.Format != TransportCC {
+	switch cfg.Format {
+	case TransportCC:
+		if cfg.ExtensionID < 1 || cfg.ExtensionID > 14 {
+			return nil, fmt.Errorf("feedback: invalid extension id %d", cfg.ExtensionID)
+		}
+	case CCFB:
+	default:
 		return nil, fmt.Errorf("feedback: unsupported format %d", cfg.Format)
-	}
-	if cfg.ExtensionID < 1 || cfg.ExtensionID > 14 {
-		return nil, fmt.Errorf("feedback: invalid extension id %d", cfg.ExtensionID)
 	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = DefaultInterval
@@ -98,7 +113,7 @@ func New(cfg Config) (*Recorder, error) {
 	if cfg.MaxSize < minReportSize {
 		return nil, fmt.Errorf("feedback: max size %d is below the minimum of %d bytes", cfg.MaxSize, minReportSize)
 	}
-	return &Recorder{cfg: cfg}, nil
+	return &Recorder{cfg: cfg, seqs: map[uint32]*sequence{}}, nil
 }
 
 // Record stores a received RTP packet. at is the receive time and ecn the two
@@ -109,46 +124,74 @@ func (r *Recorder) Record(pkt []byte, at time.Time, ecn uint8) error {
 	if _, err := h.Unmarshal(pkt); err != nil {
 		return err
 	}
-	ext := h.GetExtension(r.cfg.ExtensionID)
-	if len(ext) != 2 {
-		return ErrNoExtension
+	key, seq := h.SSRC, h.SequenceNumber
+	if r.cfg.Format == TransportCC {
+		ext := h.GetExtension(r.cfg.ExtensionID)
+		if len(ext) != 2 {
+			return ErrNoExtension
+		}
+		key, seq = 0, uint16(ext[0])<<8|uint16(ext[1])
 	}
-	seq := r.unwrap(uint16(ext[0])<<8 | uint16(ext[1]))
-	r.pending = append(r.pending, record{seq: seq, at: at, ssrc: h.SSRC, rtpSeq: h.SequenceNumber, ecn: ecn})
+	s := r.seqs[key]
+	if s == nil {
+		s = &sequence{highest: int64(seq), next: int64(seq)}
+		r.seqs[key] = s
+	}
+	s.pending = append(s.pending, record{seq: s.unwrap(seq), at: at, ssrc: h.SSRC, ecn: ecn & 3})
 	return nil
 }
 
-func (r *Recorder) unwrap(seq uint16) int64 {
-	if !r.started {
-		r.started = true
-		r.highest = int64(seq)
-		r.next = r.highest
-		return r.highest
-	}
-	u := r.highest + int64(int16(seq-uint16(r.highest)))
-	r.highest = max(r.highest, u)
+func (s *sequence) unwrap(seq uint16) int64 {
+	u := s.highest + int64(int16(seq-uint16(s.highest)))
+	s.highest = max(s.highest, u)
 	return u
 }
 
+// take removes the pending packets and returns them sorted by sequence number
+// without duplicates, split into those below next and the others.
+func (s *sequence) take() (late, forward []record) {
+	recs := s.pending
+	s.pending = nil
+	sort.SliceStable(recs, func(i, j int) bool { return recs[i].seq < recs[j].seq })
+	recs = dedup(recs)
+	split := sort.Search(len(recs), func(i int) bool { return recs[i].seq >= s.next })
+	return recs[:split], recs[split:]
+}
+
 // Pending returns the number of recorded packets not yet reported.
-func (r *Recorder) Pending() int { return len(r.pending) }
+func (r *Recorder) Pending() int {
+	n := 0
+	for _, s := range r.seqs {
+		n += len(s.pending)
+	}
+	return n
+}
 
 // Next returns the time the next report is due, or the zero time if no packet
 // is pending. It is the oldest pending arrival plus the interval, or that
 // arrival itself once MaxPackets packets or sequence numbers are pending.
 func (r *Recorder) Next() time.Time {
-	if len(r.pending) == 0 {
+	var oldest time.Time
+	packets, span := 0, int64(0)
+	for _, s := range r.seqs {
+		if len(s.pending) == 0 {
+			continue
+		}
+		hi := s.pending[0].seq
+		lo := min(s.next, hi)
+		for _, p := range s.pending {
+			if oldest.IsZero() || p.at.Before(oldest) {
+				oldest = p.at
+			}
+			lo, hi = min(lo, p.seq), max(hi, p.seq)
+		}
+		packets += len(s.pending)
+		span += hi - lo + 1
+	}
+	if packets == 0 {
 		return time.Time{}
 	}
-	oldest, hi := r.pending[0].at, r.pending[0].seq
-	lo := min(r.next, hi)
-	for _, p := range r.pending[1:] {
-		if p.at.Before(oldest) {
-			oldest = p.at
-		}
-		lo, hi = min(lo, p.seq), max(hi, p.seq)
-	}
-	if len(r.pending) >= r.cfg.MaxPackets || hi-lo+1 >= int64(r.cfg.MaxPackets) {
+	if packets >= r.cfg.MaxPackets || span >= int64(r.cfg.MaxPackets) {
 		return oldest
 	}
 	return oldest.Add(r.cfg.Interval)
@@ -162,18 +205,27 @@ func (r *Recorder) Poll(now time.Time) []rtcp.Packet {
 	if next.IsZero() || now.Before(next) {
 		return nil
 	}
-	return r.Flush()
+	return r.flush(now)
 }
 
 // Flush returns reports for all pending packets regardless of the interval.
-func (r *Recorder) Flush() []rtcp.Packet {
-	recs := r.pending
-	r.pending = nil
-	sort.SliceStable(recs, func(i, j int) bool { return recs[i].seq < recs[j].seq })
-	recs = dedup(recs)
-	split := sort.Search(len(recs), func(i int) bool { return recs[i].seq >= r.next })
+// The report timestamp of CCFB is the latest pending arrival.
+func (r *Recorder) Flush() []rtcp.Packet { return r.flush(time.Time{}) }
+
+func (r *Recorder) flush(now time.Time) []rtcp.Packet {
+	if r.cfg.Format == CCFB {
+		return r.flushCCFB(now)
+	}
+	if s := r.seqs[0]; s != nil {
+		return r.flushTransportCC(s)
+	}
+	return nil
+}
+
+func (r *Recorder) flushTransportCC(s *sequence) []rtcp.Packet {
+	late, forward := s.take()
 	var out []rtcp.Packet
-	for late := recs[:split]; len(late) > 0; {
+	for len(late) > 0 {
 		// A gap in a late report would mark previously reported packets as lost.
 		end := contiguousRunLen(late)
 		for run := late[:end]; len(run) > 0; {
@@ -183,17 +235,45 @@ func (r *Recorder) Flush() []rtcp.Packet {
 		}
 		late = late[end:]
 	}
-	for forward := recs[split:]; len(forward) > 0; {
-		pkt, n := r.buildTransportCC(r.next, forward)
+	for len(forward) > 0 {
+		pkt, n := r.buildTransportCC(s.next, forward)
 		out = append(out, pkt)
 		if n == 0 {
-			r.next += int64(pkt.PacketStatusCount)
+			s.next += int64(pkt.PacketStatusCount)
 		} else {
-			r.next = forward[n-1].seq + 1
+			s.next = forward[n-1].seq + 1
 		}
 		forward = forward[n:]
 	}
 	return out
+}
+
+func (r *Recorder) flushCCFB(now time.Time) []rtcp.Packet {
+	for _, s := range r.seqs {
+		for _, p := range s.pending {
+			if p.at.After(now) {
+				now = p.at
+			}
+		}
+	}
+	b := ccfbBuilder{sender: r.cfg.SenderSSRC, budget: r.cfg.MaxSize &^ 3, now: now}
+	for _, ssrc := range slices.Sorted(maps.Keys(r.seqs)) {
+		s := r.seqs[ssrc]
+		if len(s.pending) == 0 {
+			continue
+		}
+		late, forward := s.take()
+		for len(late) > 0 {
+			end := contiguousRunLen(late)
+			b.add(ssrc, late[0].seq, late[:end])
+			late = late[end:]
+		}
+		if len(forward) > 0 {
+			b.add(ssrc, s.next, forward)
+			s.next = forward[len(forward)-1].seq + 1
+		}
+	}
+	return b.packets()
 }
 
 // contiguousRunLen returns the number of records before the first gap in recs.
@@ -206,13 +286,22 @@ func contiguousRunLen(recs []record) int {
 	return len(recs)
 }
 
-// dedup keeps the earliest arrival of each sequence number in recs, which is sorted by seq.
+// ecnCE is the congestion experienced codepoint.
+const ecnCE = 3
+
+// dedup keeps the earliest arrival of each sequence number in recs, which is
+// sorted by seq. It is marked CE if any of its duplicates is.
 func dedup(recs []record) []record {
 	out := recs[:0]
 	for _, p := range recs {
 		if n := len(out); n > 0 && out[n-1].seq == p.seq {
-			if p.at.Before(out[n-1].at) {
-				out[n-1] = p
+			first := &out[n-1]
+			ce := first.ecn == ecnCE || p.ecn == ecnCE
+			if p.at.Before(first.at) {
+				*first = p
+			}
+			if ce {
+				first.ecn = ecnCE
 			}
 			continue
 		}
