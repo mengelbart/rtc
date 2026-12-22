@@ -199,6 +199,23 @@ func TestCCFBDueEarlyAcrossSSRCs(t *testing.T) {
 	}
 }
 
+func TestCCFBLimitsSSRCs(t *testing.T) {
+	r := newCCFB(t, nil)
+	const active = 1 << 20
+	for i := range 4 * maxSSRCs {
+		at := t0.Add(time.Duration(i) * time.Millisecond)
+		recRTP(t, r, active, uint16(i), at, 0)
+		recRTP(t, r, uint32(i), 1, at, 0)
+		r.Poll(at)
+	}
+	if len(r.seqs) != maxSSRCs {
+		t.Errorf("state for %d SSRCs, want %d", len(r.seqs), maxSSRCs)
+	}
+	if s := r.seqs[active]; s == nil || s.highest != 4*maxSSRCs-1 {
+		t.Errorf("active SSRC was dropped: %+v", s)
+	}
+}
+
 type packetID struct {
 	ssrc uint32
 	seq  uint16

@@ -39,6 +39,9 @@ const (
 	DefaultMaxSize    = 1200
 )
 
+// maxSSRCs is the number of SSRCs a CCFB Recorder keeps state for.
+const maxSSRCs = 256
+
 // ErrNoExtension is returned by Record for a packet without the
 // transport-wide sequence number extension.
 var ErrNoExtension = errors.New("feedback: packet has no transport-wide sequence number")
@@ -77,7 +80,9 @@ type sequence struct {
 	// highest is the highest unwrapped sequence number seen.
 	highest int64
 	// next is one past the highest sequence number covered by a report.
-	next    int64
+	next int64
+	// last is the arrival time of the latest recorded packet.
+	last    time.Time
 	pending []record
 }
 
@@ -119,7 +124,8 @@ func New(cfg Config) (*Recorder, error) {
 
 // Record stores a received RTP packet. at is the receive time and ecn the two
 // ECN bits of the IP header, as in transport.Packet. A packet seen twice keeps
-// its first arrival.
+// its first arrival. With CCFB, a new SSRC beyond 256 replaces the one that was
+// idle longest, including its unreported packets.
 func (r *Recorder) Record(pkt []byte, at time.Time, ecn uint8) error {
 	var h rtp.Header
 	if _, err := h.Unmarshal(pkt); err != nil {
@@ -135,11 +141,27 @@ func (r *Recorder) Record(pkt []byte, at time.Time, ecn uint8) error {
 	}
 	s := r.seqs[key]
 	if s == nil {
+		if len(r.seqs) >= maxSSRCs {
+			r.evict()
+		}
 		s = &sequence{highest: int64(seq), next: int64(seq)}
 		r.seqs[key] = s
 	}
+	s.last = at
 	s.pending = append(s.pending, record{seq: s.unwrap(seq), at: at, ssrc: h.SSRC, ecn: ecn & 3})
 	return nil
+}
+
+// evict drops the sequence that was idle longest.
+func (r *Recorder) evict() {
+	var oldest uint32
+	var last time.Time
+	for key, s := range r.seqs {
+		if last.IsZero() || s.last.Before(last) {
+			oldest, last = key, s.last
+		}
+	}
+	delete(r.seqs, oldest)
 }
 
 func (s *sequence) unwrap(seq uint16) int64 {
