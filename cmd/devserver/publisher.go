@@ -277,34 +277,32 @@ func (p *publisher) run() {
 	}
 }
 
-// dueRTCP returns the marshaled compound packets to send at now.
+// dueRTCP returns the marshaled RTCP packets to send at now, one per datagram.
 func (p *publisher) dueRTCP(now time.Time) [][]byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var groups [][]rtcp.Packet
+	var pkts []rtcp.Packet
 	if p.fb != nil {
-		if pkts := p.fb.Poll(now); len(pkts) > 0 {
-			groups = append(groups, pkts)
-		}
+		pkts = p.fb.Poll(now)
 	}
 	for _, t := range p.tracks {
 		for _, l := range t.layers {
 			if l.nack != nil {
 				if n := l.nack.Generate(now); n != nil {
-					groups = append(groups, []rtcp.Packet{n})
+					pkts = append(pkts, n)
 				}
 			}
 			if l.keyframes != nil {
 				if req := l.keyframes.Poll(now); req != nil {
 					p.log.Debug("keyframe request", "ssrc", l.ssrc, "mid", t.mid)
-					groups = append(groups, []rtcp.Packet{req})
+					pkts = append(pkts, req)
 				}
 			}
 		}
 	}
 	var out [][]byte
-	for _, g := range groups {
-		b, err := rtcp.Marshal(g)
+	for _, pkt := range pkts {
+		b, err := pkt.Marshal()
 		if err != nil {
 			p.log.Debug("marshal RTCP", "err", err)
 			continue
