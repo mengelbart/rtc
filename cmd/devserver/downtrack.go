@@ -43,8 +43,9 @@ type downTrack struct {
 	// pacer is nil until the subscriber accepted the track.
 	pacer *pacer.Pacer
 	rtx   bool
-	// switcher and responder are nil for audio.
-	switcher  *switcher.Switcher
+	// switcher is nil for audio.
+	switcher *switcher.Switcher
+	// responder is nil if NACKs are not answered.
 	responder *nack.Responder
 	rewriter  *rewrite.Rewriter
 	vp8       vp8Rewriter
@@ -69,15 +70,17 @@ func newDownTrack(log *slog.Logger, t *track, conn *connection) *downTrack {
 	return d
 }
 
-// activate starts forwarding through p once the subscriber answered the offer with the track.
-func (d *downTrack) activate(p *pacer.Pacer, rtx bool) {
+// activate starts forwarding through p once the subscriber answered the offer with the track. With
+// CCFB, NACKs are only answered over RTX, since feedback for a retransmission with the original
+// sequence number is ambiguous.
+func (d *downTrack) activate(p *pacer.Pacer, rtx, ccfb bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pacer != nil {
 		return
 	}
 	d.pacer, d.rtx = p, rtx
-	if d.switcher != nil {
+	if d.switcher != nil && (rtx || !ccfb) {
 		cfg := nack.ResponderConfig{SSRC: d.ssrc}
 		if rtx {
 			cfg.RTX = &nack.RTX{SSRC: d.rtxSSRC, PayloadType: outRTXPT}

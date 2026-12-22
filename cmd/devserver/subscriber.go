@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -47,7 +48,9 @@ type subscriber struct {
 	// changed is set if the sections differ from the latest offer.
 	changed bool
 	// pacer is set once the first answer started the transport.
-	pacer  *pacer.Pacer
+	pacer *pacer.Pacer
+	// ccfb is set if the pacer relies on CCFB, fixed by the first answer.
+	ccfb   bool
 	cancel context.CancelFunc
 }
 
@@ -131,10 +134,12 @@ func (s *subscriber) handleAnswer(raw string) error {
 		if err := s.start(a); err != nil {
 			return err
 		}
+	} else if s.ccfb && !a.ccfb && slices.Contains(a.receiving, true) {
+		return errors.New("subscribe-answer drops CCFB")
 	}
 	for i, d := range s.offeredDowns {
 		if d != nil && a.receiving[i] {
-			d.activate(s.pacer, a.rtx[i])
+			d.activate(s.pacer, a.rtx[i], s.ccfb)
 		}
 	}
 	s.offer()
@@ -149,7 +154,8 @@ func (s *subscriber) start(a subscribeAnswer) error {
 	ctrl := s.newController
 	opts := pacer.Options{Logger: s.log}
 	switch {
-	case a.ccfb:
+	case a.useCCFB():
+		s.ccfb = true
 		// Without the extension the client has nothing to report in transport-cc.
 	case a.transportCC:
 		opts.TransportCCExtensionID = outTransportCC

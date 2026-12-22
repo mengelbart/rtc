@@ -56,7 +56,7 @@ func TestDownTrackRetransmitsOnceWhileQueued(t *testing.T) {
 	for _, rtx := range []bool{false, true} {
 		p := pacer.New(nil, func([]byte, transport.ECN) (time.Time, error) { return time.Now(), nil }, pacer.Options{})
 		d := newDownTrack(slog.New(slog.DiscardHandler), &track{kind: jsep.KindVideo, rids: []string{""}}, nil)
-		d.activate(p, rtx)
+		d.activate(p, rtx, false)
 		now := time.Now()
 		d.responder.Record(&rtp.Packet{Header: rtp.Header{SSRC: d.ssrc, SequenceNumber: 7}, Payload: []byte{1}}, now)
 		nack := &rtcp.TransportLayerNack{MediaSSRC: d.ssrc, Nacks: []rtcp.NackPair{{PacketID: 7}}}
@@ -87,5 +87,17 @@ func TestDownTrackRetransmitsOnceWhileQueued(t *testing.T) {
 		if d.pending[7] == first || !p.Queued(d.pending[7]) {
 			t.Fatalf("rtx=%v: no retransmission after the first one was sent", rtx)
 		}
+	}
+}
+
+func TestDownTrackIgnoresNACKWithCCFBWithoutRTX(t *testing.T) {
+	p := pacer.New(nil, func([]byte, transport.ECN) (time.Time, error) { return time.Now(), nil }, pacer.Options{})
+	for _, rtx := range []bool{false, true} {
+		d := newDownTrack(slog.New(slog.DiscardHandler), &track{kind: jsep.KindVideo, rids: []string{""}}, nil)
+		d.activate(p, rtx, true)
+		if got := d.responder != nil; got != rtx {
+			t.Errorf("rtx=%v: answers NACKs: %v", rtx, got)
+		}
+		d.retransmit(&rtcp.TransportLayerNack{MediaSSRC: d.ssrc, Nacks: []rtcp.NackPair{{PacketID: 7}}}, time.Now())
 	}
 }
