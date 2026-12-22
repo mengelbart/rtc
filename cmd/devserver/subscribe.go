@@ -81,8 +81,26 @@ type subscribeAnswer struct {
 	transportCC bool
 	// ccfb is set if the client accepted CCFB for all media it receives.
 	ccfb bool
+	// videoWithoutRTX is set if the client receives video on a section without RTX.
+	videoWithoutRTX bool
 	// receiving and rtx are indexed like the m-sections.
 	receiving, rtx []bool
+}
+
+// useCCFB reports whether the server should rely on CCFB. Without RTX, a retransmission has the
+// SSRC and sequence number of the original, which CCFB cannot tell apart, so transport-cc is preferred.
+func (a subscribeAnswer) useCCFB() bool {
+	return a.ccfb && (!a.videoWithoutRTX || !a.transportCC)
+}
+
+// mediaCodec returns the codec of s that carries media, as offered in outCodecs.
+func mediaCodec(s *jsep.Section) jsep.Codec {
+	pt := uint8(outAudioPT)
+	if s.Kind == jsep.KindVideo {
+		pt = outVideoPT
+	}
+	c, _ := s.Codec(pt)
+	return c
 }
 
 // parseSubscribeAnswer checks the client's answer to the subscriber offer.
@@ -102,11 +120,15 @@ func parseSubscribeAnswer(raw string, offer jsep.Local) (subscribeAnswer, error)
 	for _, s := range d.Sections {
 		receiving := !s.Rejected && s.Direction != jsep.DirectionInactive
 		a.receiving = append(a.receiving, receiving)
-		a.rtx = append(a.rtx, slices.ContainsFunc(s.Codecs, func(c jsep.Codec) bool { return c.PayloadType == outRTXPT }))
+		_, rtx := s.Codec(outRTXPT)
+		a.rtx = append(a.rtx, rtx)
+		if receiving && s.Kind == jsep.KindVideo && !rtx {
+			a.videoWithoutRTX = true
+		}
 		if _, ok := s.HeaderExtensionID(jsep.ExtTransportCC); ok && receiving {
 			a.transportCC = true
 		}
-		if receiving && !s.HasFeedback(jsep.FeedbackCCFB) {
+		if receiving && !slices.Contains(mediaCodec(s).Feedback, jsep.FeedbackCCFB) {
 			ccfb = false
 		}
 	}

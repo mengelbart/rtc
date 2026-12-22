@@ -336,6 +336,7 @@ func TestAnswerPicksOneFeedback(t *testing.T) {
 	}{
 		{"transport-cc", chromeLikeOffer, false},
 		{"CCFB on one section", withCCFB(chromeLikeOffer, 1), false},
+		{"CCFB on another codec", strings.Replace(withCCFB(chromeLikeOffer, 1), "a=rtpmap:102 H264/90000\r\n", "a=rtpmap:102 H264/90000\r\na=rtcp-fb:102 ack ccfb\r\n", 1), false},
 		{"both", withCCFB(chromeLikeOffer, 2), true},
 		{"CCFB", strings.ReplaceAll(withCCFB(chromeLikeOffer, 2), " transport-cc", " x"), true},
 	} {
@@ -382,6 +383,32 @@ func TestSubscribeAnswerCCFB(t *testing.T) {
 		}
 		if a.ccfb != want || !a.transportCC {
 			t.Errorf("CCFB on %d sections: ccfb %v, transport-cc %v, want ccfb %v", sections, a.ccfb, a.transportCC, want)
+		}
+	}
+}
+
+func TestSubscriberFeedbackFormat(t *testing.T) {
+	offer := subscribeOffer(testSections(t), testParams)
+	sdp, err := jsep.Offer(offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := withCCFB(browserAnswer(t, sdp, "u", "pppppppppppppppppppppp", "sha-256 AA:BB", true), 2)
+	noRTX := strings.NewReplacer("SAVPF 96 97", "SAVPF 96", "a=rtpmap:97 rtx/90000\r\n", "").Replace(full)
+	for _, tc := range []struct {
+		name, answer string
+		want         bool
+	}{
+		{"RTX", full, true},
+		{"no RTX", noRTX, false},
+		{"no RTX or transport-cc", strings.ReplaceAll(noRTX, "a=extmap:2 "+jsep.ExtTransportCC+"\r\n", ""), true},
+	} {
+		a, err := parseSubscribeAnswer(tc.answer, offer)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := a.useCCFB(); got != tc.want {
+			t.Errorf("%s: use CCFB %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

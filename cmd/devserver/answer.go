@@ -97,14 +97,14 @@ func (m *offerMedia) receiving() bool {
 }
 
 // ccfb reports whether the server sends CCFB instead of transport-cc, which it does if every
-// section it receives on offers it.
+// section it receives on offers it for the selected codec.
 func (o *offer) ccfb() bool {
 	found := false
 	for _, m := range o.Media {
 		if !m.receiving() {
 			continue
 		}
-		if !m.HasFeedback(jsep.FeedbackCCFB) {
+		if !slices.Contains(m.Codec.Feedback, jsep.FeedbackCCFB) {
 			return false
 		}
 		found = true
@@ -156,7 +156,7 @@ func buildAnswer(o *offer, p transport.Parameters) (string, error) {
 			Codecs:           []jsep.Codec{c},
 			HeaderExtensions: jsep.MatchHeaderExtensions(m.HeaderExtensions, extensions),
 		}
-		if ccfb && m.HasFeedback(jsep.FeedbackCCFB) {
+		if ccfb && slices.Contains(m.Codec.Feedback, jsep.FeedbackCCFB) {
 			am.Feedback = []string{jsep.FeedbackCCFB}
 		}
 		if m.Kind == jsep.KindVideo && m.RTX != nil {

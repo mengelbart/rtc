@@ -351,6 +351,39 @@ func TestRenegotiation(t *testing.T) {
 	answer(third)
 }
 
+// TestAnswerKeepsCCFB checks that a later answer cannot add sections without CCFB, but can stop
+// receiving altogether.
+func TestAnswerKeepsCCFB(t *testing.T) {
+	h, _ := newTestSFU(t)
+	a, b, c := newFakePeer("a"), newFakePeer("b"), newFakePeer("c")
+	for _, p := range []*fakePeer{a, b, c} {
+		defer h.Disconnect(p)
+	}
+	join := func(p *fakePeer) {
+		client := newTestClient(t)
+		publish(t, h, p, client.offer(t, ""), client)
+	}
+	answer := func(ccfbSections int) error {
+		t.Helper()
+		offer := receiveMessage(t, a, TypeSubscribeOffer).SDP
+		sdp := browserAnswer(t, offer, "ufrag", "passwordpasswordpassword", "sha-256 AB:CD", true)
+		return h.Handle(a, Message{Type: TypeSubscribeAnswer, SDP: withCCFB(sdp, ccfbSections)})
+	}
+	join(a)
+	join(b)
+	if err := answer(2); err != nil {
+		t.Fatal(err)
+	}
+	h.Disconnect(b)
+	if err := answer(0); err != nil {
+		t.Fatalf("answer without received media: %v", err)
+	}
+	join(c)
+	if err := answer(2); err == nil {
+		t.Fatal("accepted new sections without CCFB")
+	}
+}
+
 func TestReceiveSimulcast(t *testing.T) {
 	o, err := parseOffer(ridOffer())
 	if err != nil {
