@@ -20,6 +20,9 @@ const (
 	FeedbackPLI         = "nack pli"
 	FeedbackFIR         = "ccm fir"
 	FeedbackTransportCC = "transport-cc"
+	// FeedbackCCFB is the congestion control feedback of RFC 8888. It applies
+	// to all payload types, so it belongs into Media.Feedback.
+	FeedbackCCFB = "ack ccfb"
 )
 
 // DefaultCodecs returns the codecs offered by default for kind: Opus for

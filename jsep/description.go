@@ -7,7 +7,11 @@
 // connection topology are left to the application.
 package jsep
 
-import "github.com/mengelbart/rtc/transport"
+import (
+	"slices"
+
+	"github.com/mengelbart/rtc/transport"
+)
 
 // Kind is the media type of an m-section.
 type Kind string
@@ -88,8 +92,11 @@ type Media struct {
 	RTCPRsize bool      `json:"rtcpRsize,omitempty"`
 
 	// MSID holds the a=msid stream and track id.
-	MSID             []string          `json:"msid,omitempty"`
-	Codecs           []Codec           `json:"codecs,omitempty"`
+	MSID   []string `json:"msid,omitempty"`
+	Codecs []Codec  `json:"codecs,omitempty"`
+	// Feedback holds the a=rtcp-fb values for all payload types, written with
+	// the wildcard "*".
+	Feedback         []string          `json:"feedback,omitempty"`
 	HeaderExtensions []HeaderExtension `json:"headerExtensions,omitempty"`
 	RIDs             []RID             `json:"rids,omitempty"`
 	Simulcast        *Simulcast        `json:"simulcast,omitempty"`
@@ -115,7 +122,7 @@ type Codec struct {
 	Channels    int    `json:"channels,omitempty"`
 	Fmtp        string `json:"fmtp,omitempty"`
 	// Feedback holds the a=rtcp-fb values for this payload type. Parse adds the
-	// wildcard values.
+	// wildcard values, Offer and Answer skip those that Media.Feedback lists.
 	Feedback []string `json:"feedback,omitempty"`
 }
 
@@ -168,6 +175,13 @@ func (m *Media) Codec(pt uint8) (Codec, bool) {
 		}
 	}
 	return Codec{}, false
+}
+
+// HasFeedback reports whether the a=rtcp-fb value fb is listed for all payload
+// types or for any codec.
+func (m *Media) HasFeedback(fb string) bool {
+	return slices.Contains(m.Feedback, fb) ||
+		slices.ContainsFunc(m.Codecs, func(c Codec) bool { return slices.Contains(c.Feedback, fb) })
 }
 
 // HeaderExtensionID returns the id negotiated for uri.
