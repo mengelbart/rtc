@@ -249,14 +249,28 @@ func TestPionSimulcast(t *testing.T) {
 	a.requireSSRCs(5, 5*time.Second)
 }
 
-// TestPionGCCRampUp checks that the server's transport-cc feedback raises the estimate of a
-// publisher running GCC until it sends all three layers, and that the paced subscriber is
-// switched from the lowest to the highest one.
+// TestPionGCCRampUp checks that the server's feedback raises the estimate of a publisher running
+// GCC until it sends all three layers, and that the paced subscriber is switched from the lowest
+// to the highest one.
 func TestPionGCCRampUp(t *testing.T) {
+	t.Run("transport-cc", func(t *testing.T) { testPionGCCRampUp(t, false) })
+	t.Run("ccfb", func(t *testing.T) { testPionGCCRampUp(t, true) })
+}
+
+func testPionGCCRampUp(t *testing.T, ccfb bool) {
 	s := newPionServer(t)
-	r := newPionRig(t, s, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true})
-	other := newPionRig(t, s, pionclient.Config{NoAudio: true})
+	r := newPionRig(t, s, pionclient.Config{Simulcast: []string{"q", "h", "f"}, GCC: true, CCFB: ccfb})
+	other := newPionRig(t, s, pionclient.Config{NoAudio: true, CCFB: ccfb})
 	connect(r, other)
+	if got := strings.Contains(r.pubAnswer, "a=rtcp-fb:* ack ccfb\r\n"); got != ccfb {
+		t.Errorf("publish answer accepts CCFB: %v, want %v", got, ccfb)
+	}
+	if got := strings.Contains(r.pubAnswer, "transport-"); got == ccfb {
+		t.Errorf("publish answer accepts transport-cc: %v, want %v", got, !ccfb)
+	}
+	if got := strings.Contains(other.subAnswer, "ack ccfb"); got != ccfb {
+		t.Errorf("subscribe answer accepts CCFB: %v, want %v", got, ccfb)
+	}
 	if other.client.ReceivedLayer(0) == 0 || other.client.ReceivedLayer(2) != 0 {
 		t.Fatal("subscriber received layer f before the ramp-up")
 	}
