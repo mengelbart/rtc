@@ -1,5 +1,6 @@
 // Package feedback records received RTP packets and builds the RTCP congestion
-// control feedback a remote sender needs for its bandwidth estimation.
+// control feedback a remote sender needs for its bandwidth estimation, either
+// transport-cc or CCFB (RFC 8888). Only CCFB carries ECN.
 //
 // A Recorder owns no goroutine and no clock. The application passes every
 // received packet to Record, asks Next when a report is due, calls Poll with

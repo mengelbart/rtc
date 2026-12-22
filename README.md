@@ -25,7 +25,7 @@ There are no data channels. `jsep` can parse and write data channel sections, bu
 | `transport` | `Mux` shares one UDP socket (or any `net.PacketConn`) between many `Conn`s. A `Conn` is one ICE-lite, DTLS and SRTP connection that reads and writes plaintext RTP and RTCP, with socket receive time and ECN codepoints. |
 | `jsep` | Stateless SDP handling: `Parse`, `DefaultRules` to validate remote descriptions, `Offer`, `Answer` and `CheckAnswer` built from a `Local` description the application fills. |
 | `media/pacer` | Send queue paced by a [`cca`](https://github.com/mengelbart/cca) congestion controller through `cca/rtpcc`. |
-| `media/feedback` | Transport-cc feedback from received packets. |
+| `media/feedback` | Transport-cc or CCFB (RFC 8888) feedback from received packets. CCFB carries ECN. |
 | `media/nack` | NACK generation, send history, retransmission and RTX. |
 | `media/keyframe` | Keyframe detection, PLI and FIR parsing and rate-limited requests. |
 | `media/streams` | Maps packets to the mid and RID of their stream. |
@@ -46,7 +46,7 @@ A server connection goes through these steps:
 
 `jsep.DefaultRules` accepts one BUNDLE group with rtcp-mux, `UDP/TLS/RTP/SAVPF`, and simulcast via RID and `a=simulcast`. It rejects everything else with an error. Applications can replace the rules.
 
-For congestion control, create a `cca` GCC controller per sending connection from `cca/registry` and hand its constructor to `media/pacer`. The pacer assigns transport-wide sequence numbers and reads the client's feedback. On receiving connections, `media/feedback` builds transport-cc reports from the receive times `transport` reports.
+For congestion control, create a `cca` GCC controller per sending connection from `cca/registry` and hand its constructor to `media/pacer`. The pacer assigns transport-wide sequence numbers and reads the client's feedback. On receiving connections, `media/feedback` builds transport-cc or CCFB reports from the receive times and ECN codepoints `transport` reports. CCFB needs no header extension and is negotiated with `jsep.FeedbackCCFB` in `jsep.Media.Feedback`.
 
 ## Reference SFU
 
