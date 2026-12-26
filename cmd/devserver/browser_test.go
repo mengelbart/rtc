@@ -406,6 +406,16 @@ func (b *browserSession) waitLayer(rid string, timeout time.Duration) bool {
 	return false
 }
 
+// logFeedback logs the congestion control feedback that each connection to the server negotiated.
+func (b *browserSession) logFeedback(t *testing.T) {
+	t.Helper()
+	const js = `return %s.sdp.includes('ack ccfb') ? 'CCFB' : 'transport-cc'`
+	var pub, sub string
+	b.publisher.eval(t, fmt.Sprintf(js, "pub.remoteDescription"), &pub)
+	b.subscriber.eval(t, fmt.Sprintf(js, "sub.localDescription"), &sub)
+	t.Logf("feedback: publisher %s, subscriber %s", pub, sub)
+}
+
 // pageLog returns the log of the subscriber page.
 func (b *browserSession) pageLog(t *testing.T) string {
 	t.Helper()
@@ -431,6 +441,7 @@ func testBandwidthLimit(t *testing.T, open func(*testing.T, string) *browserPage
 	if !b.waitLayer("f", time.Minute) {
 		t.Fatalf("highest layer not reached before the limit\n%s", b.pageLog(t))
 	}
+	b.logFeedback(t)
 	time.Sleep(10 * time.Second)
 	limited := time.Now()
 	t.Logf("%5.1f s: limit to %d bit/s", time.Since(start).Seconds(), browserCap)
@@ -491,6 +502,7 @@ func testWAN(t *testing.T, open func(*testing.T, string) *browserPage, l link) {
 	if !b.waitLayer("q", 20*time.Second) {
 		t.Fatalf("no video\n%s", b.pageLog(t))
 	}
+	b.logFeedback(t)
 	time.Sleep(settle)
 	var before, after map[string]int64
 	b.publisher.eval(t, layerBytesJS, &before)
