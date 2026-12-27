@@ -79,7 +79,7 @@ Run `go test ./...` in the root and in `cmd/devserver`, since the root module do
 
 `go test -run TestBrowserBandwidthLimit -v -browsers chrome,firefox .` in `cmd/devserver` checks layer switching behind a bandwidth limit in headless Chrome and Firefox. It needs both browsers installed and is skipped without `-browsers`.
 
-`TestBrowserWAN` takes the same flag and measures GCC over emulated WAN paths (30 to 150 ms RTT, 600 kbit/s to 2 Mbit/s, short to long queues). It checks that the subscriber gets a suitable layer for at least 90% of the time, and logs the used capacity and the queueing delay. Select a single path with `-run TestBrowserWAN/chrome/dsl`. Don't run browser tests in parallel, CPU load changes the results.
+`TestBrowserWAN` takes the same flag and measures GCC over emulated WAN paths (30 to 150 ms RTT, 600 kbit/s to 2 Mbit/s, short to long queues). It logs the used capacity and the queueing delay. Select a single path with `-run TestBrowserWAN/chrome/dsl`. Don't run browser tests in parallel, CPU load changes the results.
 
 ## References
 
