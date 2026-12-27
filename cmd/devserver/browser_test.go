@@ -26,6 +26,9 @@ var browsers = flag.String("browsers", "", "comma-separated browsers for the bro
 // browserCap is the capacity towards the subscriber in TestBrowserBandwidthLimit while it is limited, in bit/s.
 const browserCap = 320_000
 
+// minLayerShare is the share of time that TestBrowserWAN requires on a suitable layer or a higher one.
+const minLayerShare = 0.9
+
 // link describes the path a udpRelay emulates.
 type link struct {
 	// rate is the capacity towards the clients in bit/s, 0 is unlimited.
@@ -555,7 +558,7 @@ func testWAN(t *testing.T, open func(*testing.T, string) *browserPage, l link) {
 	time.Sleep(measure)
 	b.publisher.eval(t, layerBytesJS, &after)
 	to := time.Now()
-	atEnd, dropped := b.layer.Load().(string), b.relay.dropped.Load()-dropped
+	dropped = b.relay.dropped.Load() - dropped
 
 	// A layer that needs at most 70% of the capacity leaves room for audio, overhead and rate changes.
 	rids := []string{"q", "h", "f"}
@@ -577,15 +580,16 @@ func testWAN(t *testing.T, open func(*testing.T, string) *browserPage, l link) {
 			suitable += times[rid]
 		}
 	}
-	t.Logf("subscriber on %s or higher: %.0f%% of the time, %d switches", want, suitable.Seconds()/to.Sub(from).Seconds()*100, switches)
+	share := suitable.Seconds() / to.Sub(from).Seconds()
+	t.Logf("subscriber on %s or higher: %.0f%% of the time, %d switches", want, share*100, switches)
 	ss := phase(b.samples(t), from, to)
 	rate, p50, p95 := b.relay.usage(from, to)
 	t.Logf("link: %.0f kbit/s, %.0f%% of the capacity, queueing delay %v median, %v p95, %d packets dropped",
 		rate/1000, rate/float64(l.rate)*100, p50.Round(time.Millisecond), p95.Round(time.Millisecond), dropped)
 	t.Logf("video: %s", summary(ss))
 
-	if slices.Index(rids, atEnd) < slices.Index(rids, want) {
-		t.Errorf("layer %s at the end, want at least %s", atEnd, want)
+	if share < minLayerShare {
+		t.Errorf("layer %s or higher for %.0f%% of the time, want at least %.0f%%", want, share*100, minLayerShare*100)
 	}
 	if len(ss) < 2 || ss[0].Frames == ss[len(ss)-1].Frames {
 		t.Error("no video")
