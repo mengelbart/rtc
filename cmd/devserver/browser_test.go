@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -358,6 +359,35 @@ type browserSession struct {
 	start                 time.Time
 	// layer is the RID of the layer sent to the subscriber.
 	layer atomic.Value
+
+	mu       sync.Mutex
+	switches []layerSwitch
+}
+
+// layerSwitch records a switch of the subscriber to the layer rid.
+type layerSwitch struct {
+	at  time.Time
+	rid string
+}
+
+// layerTimes returns how long each layer was sent between two times and the number of switches in between.
+func layerTimes(all []layerSwitch, from, to time.Time) (times map[string]time.Duration, switches int) {
+	times = map[string]time.Duration{}
+	for i, s := range all {
+		start, end := s.at, to
+		if i+1 < len(all) && all[i+1].at.Before(to) {
+			end = all[i+1].at
+		}
+		if start.Before(from) {
+			start = from
+		} else if start.Before(to) {
+			switches++
+		}
+		if end.After(start) {
+			times[s.rid] += end.Sub(start)
+		}
+	}
+	return times, switches
 }
 
 func startBrowserSession(t *testing.T, open func(*testing.T, string) *browserPage, l link) *browserSession {
@@ -375,6 +405,9 @@ func startBrowserSession(t *testing.T, open func(*testing.T, string) *browserPag
 	b := &browserSession{relay: newUDPRelay(t, mux.LocalAddr(), l), start: time.Now()}
 	b.layer.Store("")
 	log := slog.New(layerLog{slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn}), func(rid string) {
+		b.mu.Lock()
+		b.switches = append(b.switches, layerSwitch{time.Now(), rid})
+		b.mu.Unlock()
 		b.layer.Store(rid)
 		t.Logf("%5.1f s: layer %s", time.Since(b.start).Seconds(), rid)
 	}})
@@ -486,8 +519,20 @@ func testBandwidthLimit(t *testing.T, open func(*testing.T, string) *browserPage
 	}
 }
 
+func TestLayerTimes(t *testing.T) {
+	t0 := time.Now()
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	all := []layerSwitch{{at(0), "q"}, {at(5), "h"}, {at(12), "q"}, {at(15), "h"}, {at(25), "f"}}
+	times, switches := layerTimes(all, at(10), at(20))
+	want := map[string]time.Duration{"q": 3 * time.Second, "h": 7 * time.Second}
+	if !maps.Equal(times, want) || switches != 2 {
+		t.Errorf("got %v and %d switches, want %v and 2", times, switches, want)
+	}
+}
+
 // TestBrowserWAN checks in real browsers that a subscriber behind each of wanProfiles gets a layer
-// that suits the capacity without freezing. It logs how much of the capacity is used.
+// that suits the capacity without freezing. It logs how much of the capacity is used and the share of
+// time on each layer.
 func TestBrowserWAN(t *testing.T) {
 	forEachBrowser(t, func(t *testing.T, open func(*testing.T, string) *browserPage) {
 		for _, p := range wanProfiles {
@@ -522,6 +567,17 @@ func testWAN(t *testing.T, open func(*testing.T, string) *browserPage, l link) {
 			want = rid
 		}
 	}
+	b.mu.Lock()
+	times, switches := layerTimes(b.switches, from, to)
+	b.mu.Unlock()
+	var suitable time.Duration
+	for i, rid := range rids {
+		t.Logf("subscriber layer %s: %.0f%% of the time", rid, times[rid].Seconds()/to.Sub(from).Seconds()*100)
+		if i >= slices.Index(rids, want) {
+			suitable += times[rid]
+		}
+	}
+	t.Logf("subscriber on %s or higher: %.0f%% of the time, %d switches", want, suitable.Seconds()/to.Sub(from).Seconds()*100, switches)
 	ss := phase(b.samples(t), from, to)
 	rate, p50, p95 := b.relay.usage(from, to)
 	t.Logf("link: %.0f kbit/s, %.0f%% of the capacity, queueing delay %v median, %v p95, %d packets dropped",
