@@ -229,6 +229,27 @@ func TestFailedWriteLeavesNothingInFlight(t *testing.T) {
 	})
 }
 
+func TestQueuedBytes(t *testing.T) {
+	p := New(nil, func([]byte, transport.ECN) (time.Time, error) { return time.Now(), nil }, Options{})
+	want := 0
+	for range 3 {
+		pkt := &rtp.Packet{Header: rtp.Header{Version: 2}, Payload: make([]byte, 100)}
+		want += pkt.MarshalSize()
+		if err := p.Enqueue(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := p.QueuedBytes(); got != want {
+		t.Fatalf("got %d, want %d", got, want)
+	}
+	for range 3 {
+		p.next(time.Now())
+	}
+	if got := p.QueuedBytes(); got != 0 {
+		t.Fatalf("got %d after sending, want 0", got)
+	}
+}
+
 func TestQueueFull(t *testing.T) {
 	p := New(nil, nil, Options{MaxQueue: 1})
 	enqueue(t, p, 1)
