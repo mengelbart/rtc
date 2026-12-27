@@ -133,6 +133,17 @@ func (p *Pacer) Queued(pkt *rtp.Packet) bool {
 	return ok
 }
 
+// QueuedBytes returns the size of the packets waiting to be sent.
+func (p *Pacer) QueuedBytes() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	size := 0
+	for _, pkt := range p.queue {
+		size += pkt.MarshalSize()
+	}
+	return size
+}
+
 // HandleRTCP processes the transport-cc and CCFB reports in pkts, received at
 // now. Other packets are ignored.
 func (p *Pacer) HandleRTCP(pkts []rtcp.Packet, now time.Time) error {
