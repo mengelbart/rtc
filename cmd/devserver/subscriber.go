@@ -261,14 +261,15 @@ func (s *subscriber) run(ctx context.Context, p *pacer.Pacer) {
 		if !s.conn.isReady() {
 			continue
 		}
-		budget += float64(s.allocate(p.Rate(), time.Now())) / 8 * allocationTick.Seconds()
+		budget += float64(s.allocate(p.Rate(), p.QueuedBytes(), time.Now())) / 8 * allocationTick.Seconds()
 		budget = s.probe(budget)
 	}
 }
 
-// allocate splits rate between the video tracks and returns the rate to fill with probes, which
-// lets the estimate of an application-limited sender grow to the next layer.
-func (s *subscriber) allocate(rate uint64, now time.Time) uint64 {
+// allocate splits rate between the video tracks while queued bytes wait in the pacer. It returns the
+// rate to fill with probes, which lets the estimate of an application-limited sender grow to the
+// next layer.
+func (s *subscriber) allocate(rate uint64, queued int, now time.Time) uint64 {
 	var audio uint64
 	var videos []*downTrack
 	for _, d := range s.downs() {
@@ -288,9 +289,13 @@ func (s *subscriber) allocate(rate uint64, now time.Time) uint64 {
 			share = (rate - audio) / uint64(len(videos))
 		}
 	}
+	var queueDelay time.Duration
+	if rate > 0 {
+		queueDelay = time.Duration(float64(queued) * 8 / float64(rate) * float64(time.Second))
+	}
 	current, wanted := audio, audio
 	for _, d := range videos {
-		c, w := d.allocate(share, now)
+		c, w := d.allocate(share, queueDelay, now)
 		current, wanted = current+c, wanted+w
 	}
 	if limit := min(rate, wanted); limit > current {

@@ -22,6 +22,11 @@ import (
 const (
 	// upswitchHold is how long the budget has to fit a higher layer before switching to it.
 	upswitchHold = 3 * time.Second
+	// downswitchHold is how long the budget has to miss the selected layer before switching down. It
+	// covers the rate cut and the higher layer rate that the keyframe of a switch causes.
+	downswitchHold = time.Second
+	// maxQueueDelay is the pacer queueing delay above which downswitchHold does not apply.
+	maxQueueDelay = 300 * time.Millisecond
 	// layerIdle is how long a selected layer can be silent before falling back to an active lower layer.
 	layerIdle = 250 * time.Millisecond
 	// rtxMinInterval is the minimum time between two retransmissions of one packet.
@@ -51,7 +56,9 @@ type downTrack struct {
 	vp8       vp8Rewriter
 	// upSince is when the budget started to fit a higher layer, zero while it does not.
 	upSince time.Time
-	rtxSeq  uint16
+	// downSince is when the budget stopped fitting the selected layer, zero while it fits.
+	downSince time.Time
+	rtxSeq    uint16
 	// pending holds the latest retransmission of each packet, indexed by sequence number.
 	pending [rtxPending]*rtp.Packet
 	// lastTS is the timestamp of the latest forwarded packet, valid if sent.
@@ -199,9 +206,10 @@ func (d *downTrack) currentSource() (uint32, bool) {
 	return d.rewriter.Source()
 }
 
-// allocate selects the video layer for a budget in bit/s. It returns the bitrate being forwarded
-// and the bitrate a higher layer would need, which equals current on the highest active layer.
-func (d *downTrack) allocate(budget uint64, now time.Time) (current, wanted uint64) {
+// allocate selects the video layer for a budget in bit/s and the queueing delay in the pacer. It
+// returns the bitrate being forwarded and the bitrate a higher layer would need, which equals
+// current on the highest active layer.
+func (d *downTrack) allocate(budget uint64, queueDelay time.Duration, now time.Time) (current, wanted uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.switcher == nil {
@@ -218,6 +226,11 @@ func (d *downTrack) allocate(budget uint64, now time.Time) (current, wanted uint
 	}
 	up := d.switcher.SetTargetBitrate(headroom, rates, now)
 	target := prev
+	if index(fits) >= index(prev) {
+		d.downSince = time.Time{}
+	} else if d.downSince.IsZero() {
+		d.downSince = now
+	}
 	switch {
 	case index(up) > index(prev):
 		if d.upSince.IsZero() {
@@ -227,7 +240,10 @@ func (d *downTrack) allocate(budget uint64, now time.Time) (current, wanted uint
 			target, d.upSince = up, time.Time{}
 		}
 	case index(fits) < index(prev):
-		target, d.upSince = fits, time.Time{}
+		d.upSince = time.Time{}
+		if now.Sub(d.downSince) >= downswitchHold || queueDelay > maxQueueDelay {
+			target, d.downSince = fits, time.Time{}
+		}
 	default:
 		d.upSince = time.Time{}
 	}
@@ -237,7 +253,7 @@ func (d *downTrack) allocate(budget uint64, now time.Time) (current, wanted uint
 		for i := min(index(rid)-1, index(fits)); i >= 0; i-- {
 			lower := d.track.rids[i]
 			if now.Sub(rates.LastPacket(lower)) < layerIdle {
-				target, d.upSince = lower, time.Time{}
+				target, d.upSince, d.downSince = lower, time.Time{}, time.Time{}
 				break
 			}
 		}

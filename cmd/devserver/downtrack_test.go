@@ -29,13 +29,13 @@ func TestDownTrackFallsBackWhenLayerStops(t *testing.T) {
 	now := time.Unix(1000, 0)
 	rates.Add("f", 1000, now.Add(-layerIdle))
 	rates.Add("h", 500, now.Add(-layerIdle))
-	d.allocate(math.MaxUint64, now)
+	d.allocate(math.MaxUint64, 0, now)
 	if got := d.switcher.Target(); got != "f" {
 		t.Fatalf("target with no active lower layer = %q, want f", got)
 	}
 
 	rates.Add("q", 250, now)
-	d.allocate(math.MaxUint64, now)
+	d.allocate(math.MaxUint64, 0, now)
 	if rates.Bitrate("f", now) == 0 {
 		t.Fatal("test requires f to remain in the rate window")
 	}
@@ -49,6 +49,43 @@ func TestDownTrackFallsBackWhenLayerStops(t *testing.T) {
 	keyframe.SSRC = 1
 	if !d.switcher.Process("q", keyframe).Switched {
 		t.Fatal("expected to switch on the q keyframe")
+	}
+}
+
+func TestDownTrackHoldsLayerBeforeSwitchingDown(t *testing.T) {
+	const fits, short = 10_000_000, 100_000
+	type step struct {
+		after      time.Duration
+		budget     uint64
+		queueDelay time.Duration
+		want       string
+	}
+	for _, tt := range []struct {
+		name  string
+		steps []step
+	}{
+		{"short dip", []step{{0, short, 0, "h"}, {downswitchHold / 2, short, 0, "h"}, {downswitchHold * 3 / 4, fits, 0, "h"}, {downswitchHold, short, 0, "h"}}},
+		{"lasting drop", []step{{0, short, 0, "h"}, {downswitchHold - 1, short, 0, "h"}, {downswitchHold, short, 0, "q"}}},
+		{"long queue", []step{{0, short, maxQueueDelay, "h"}, {downswitchHold / 2, short, maxQueueDelay + 1, "q"}}},
+		{"long queue that fits", []step{{0, fits, 2 * maxQueueDelay, "h"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rates := switcher.NewRates(rateWindow)
+			d := newDownTrack(slog.New(slog.DiscardHandler), &track{
+				kind: jsep.KindVideo, rids: []string{"q", "h"}, rates: rates,
+			}, nil)
+			d.switcher.SetTarget("h")
+			start := time.Unix(1000, 0)
+			for _, s := range tt.steps {
+				now := start.Add(s.after)
+				rates.Add("q", 1000, now)
+				rates.Add("h", 20_000, now)
+				d.allocate(s.budget, s.queueDelay, now)
+				if got := d.switcher.Target(); got != s.want {
+					t.Fatalf("after %v: target %q, want %q", s.after, got, s.want)
+				}
+			}
+		})
 	}
 }
 
